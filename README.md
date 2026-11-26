@@ -89,7 +89,7 @@
 存储 PDF、Word 等原始文件；MySQL 只保存对象存储 key，不保存原始大文件。
 
 ### 7. 系统分层架构
-```
+
 flowchart TB
 subgraph "客户端层 Client"
 MC[MCP Client<br/>AI Agent / LLM应用]
@@ -168,7 +168,6 @@ end
     %% 稳定性依赖
     RES -.->|包装所有外部调用| EMB & Q_ADAPT & MYSQL & MQ
     TP -.->|隔离线程资源| RETRIEVE & CONSUME & TASK
-```
 
 ---
 
