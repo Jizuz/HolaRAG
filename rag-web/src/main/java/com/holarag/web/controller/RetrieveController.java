@@ -86,6 +86,19 @@ public class RetrieveController {
                     .body(new RetrieveResponse(java.util.List.of(), "FORBIDDEN", true));
         }
 
+        // 业务域收窄：与可见域求交集，<b>只能收窄不能扩大</b>。
+        // 不在可见范围内时明确报参数非法，而不是静默返回空集——让调用方分得清
+        // 「参数不对」与「没查到」。
+        String bizDomain = request.bizDomain() == null ? null : request.bizDomain().trim();
+        if (bizDomain != null && !bizDomain.isEmpty()) {
+            if (!visibility.bizDomains().contains(bizDomain)) {
+                log.warn("[RetrieveApi] 业务域不在可见范围内 bizDomain={}", bizDomain);
+                return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                        .body(new RetrieveResponse(java.util.List.of(), "BAD_REQUEST", true));
+            }
+            visibility = narrowToDomain(visibility, bizDomain);
+        }
+
         long startNanos = System.nanoTime();
         RetrievalOutcome outcome = retrievalOperation.retrieve(request.query(), topK, visibility);
         long latencyMs = (System.nanoTime() - startNanos) / 1_000_000;
@@ -96,6 +109,17 @@ public class RetrieveController {
 
         return ResponseEntity.ok(new RetrieveResponse(outcome.chunks(),
                 outcome.mode() == null ? "NONE" : outcome.mode().name(), outcome.degraded()));
+    }
+
+    /**
+     * 把可见范围收窄到单个业务域。
+     *
+     * <p>收窄只改业务域，租户与权限标签/授权组保持不变——可见范围本就是服务端算出来的，
+     * 这里只是再取一次交集。
+     */
+    private static Visibility narrowToDomain(Visibility visibility, String bizDomain) {
+        return new Visibility(visibility.userId(), visibility.tenantId(),
+                java.util.Set.of(bizDomain), visibility.permissionTags(), visibility.aclGroups());
     }
 
     /**

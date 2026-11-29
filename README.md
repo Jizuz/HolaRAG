@@ -395,7 +395,8 @@ public interface KeywordIndex {
 | 回表校验 | `JdbcChunkRepository` + `RetrievalService` | 批量 `WHERE chunk_id IN (...)`（无 N+1）；校验状态 / 版本 / 租户 / 业务域 / 标签 / 授权组；**返回正文取自权威源**，不取索引 |
 | 降级 | `RetrievalOrchestrator` | 单路失败 → 另一路继续；两路皆失败 → 返回空集并标 `mode=NONE`，**不编造结果** |
 | 审计 | `RetrievalAuditService` | 写 `audit_query_log`（用户、租户、两路候选数、存活数、被剔除分片与原因、耗时、降级标记）；**写入失败只记日志，不影响检索结果**；**不落任何凭证明文** |
-| 接口 | `RetrieveController` | `POST /api/v1/retrieve`；身份缺失 401、参数非法 400、越权 403；`topK` 受上限保护（默认 50） |
+| 接口 | `RetrieveController` | `POST /api/v1/retrieve`；请求体 `{query, topK, bizDomain?}`；身份缺失 401、参数非法 400、越权 403；`topK` 受上限保护（默认 50） |
+| 业务域收窄 | `bizDomain` 请求参数（可选） | 与按身份算出的可见域**求交集，只能收窄不能扩大**；不在可见范围内返回 **400**（明确报参数非法，而非静默返回空集）——供 MCP 工具的 `docGroup` 过滤使用 |
 | Embedding | `HttpEmbeddingProvider` | 对接**百炼** compatible-mode（`text-embedding-v3`/1024 维/Bearer 鉴权），参数名与 mcp-servers 一致；未配置 api-key 或服务不可用 → 向量通路降级为关键词召回 |
 | 向量写入 | `ChunkVectorWriter` | 分片正文 → Embedding → Qdrant → **标记 `vector_indexed=1`**；顺序不可反（先标记会让对账误判「已入向量库」，表现为召回率莫名偏低）；失败向上抛 → 消息不确认 → 重投（按分片标识覆盖，重投不产生重复向量） |
 

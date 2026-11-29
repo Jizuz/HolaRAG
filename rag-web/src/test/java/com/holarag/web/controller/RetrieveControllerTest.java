@@ -148,6 +148,31 @@ class RetrieveControllerTest {
         assertThat(record.toString()).doesNotContain("Bearer").doesNotContain("token");
     }
 
+    @Test
+    @DisplayName("业务域收窄：可见范围内则收窄后检索")
+    void bizDomainNarrowsVisibility() throws Exception {
+        mockMvc.perform(post("/api/v1/retrieve")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"query\":\"制度\",\"topK\":5,\"bizDomain\":\"hr\"}")
+                        .requestAttr(GatewayAuthFilter.ATTRIBUTE_IDENTITY, identity()))
+                .andExpect(status().isOk());
+
+        assertThat(retrieval.lastVisibility).isNotNull();
+        assertThat(retrieval.lastVisibility.bizDomains()).containsExactly("hr");
+    }
+
+    @Test
+    @DisplayName("业务域不在可见范围内返回 400——不静默返回空集")
+    void bizDomainOutsideVisibilityRejected() throws Exception {
+        mockMvc.perform(post("/api/v1/retrieve")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"query\":\"制度\",\"topK\":5,\"bizDomain\":\"secret\"}")
+                        .requestAttr(GatewayAuthFilter.ATTRIBUTE_IDENTITY, identity()))
+                .andExpect(status().isBadRequest());
+
+        assertThat(retrieval.calls).isZero();
+    }
+
     private static GatewayIdentity identity() {
         return new GatewayIdentity("user-1", Set.of("kb:hr:read"));
     }
@@ -163,6 +188,7 @@ class RetrieveControllerTest {
         @Override
         public RetrievalOutcome retrieve(String query, int topK, Visibility visibility) {
             calls++;
+            lastVisibility = visibility;
             lastTopK = topK;
             lastVisibility = visibility;
             return outcome;
