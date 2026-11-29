@@ -1,0 +1,213 @@
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+  tomcat:
+    # 优雅停机：等待在途请求处理完毕的最长时间
+    connection-timeout: 20s
+
+spring:
+  application:
+    name: hola-rag
+  lifecycle:
+    # 优雅停机等待期，须小于 K8s 的 terminationGracePeriodSeconds
+    timeout-per-shutdown-phase: 30s
+  config:
+    # optional 前缀：Nacos 上无该配置或不可用时跳过，不阻塞启动
+    import: optional:nacos:hola-rag.yml
+  cloud:
+    nacos:
+      config:
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+        username: ${NACOS_USERNAME:nacos}
+        password: ${NACOS_PASSWORD:nacos}
+        namespace: ${NACOS_NAMESPACE:public}
+      discovery:
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+        username: ${NACOS_USERNAME:nacos}
+        password: ${NACOS_PASSWORD:nacos}
+        namespace: ${NACOS_NAMESPACE:public}
+
+  # 权威源 MySQL
+  datasource:
+    url: ${MYSQL_URL:jdbc:mysql://127.0.0.1:3306/hola_rag?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true}
+    username: ${MYSQL_USERNAME:hola}
+    password: ${MYSQL_PASSWORD:hola}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: ${MYSQL_POOL_SIZE:20}
+      minimum-idle: ${MYSQL_POOL_MIN_IDLE:5}
+
+  # Flyway：权威源表结构迁移（脚本位于 rag-web 的 classpath，由本应用统一管理）
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    # 不做 baseline：baseline 会让 V1~V5 被静默跳过，schema 脱离版本管理。
+    # 空库由 Flyway 正常执行全部迁移；非空库若无历史记录会直接失败，暴露问题而非掩盖。
+    baseline-on-migrate: false
+
+# ---- RocketMQ 5.x（gRPC 客户端 + Proxy 端点）----
+rocketmq:
+  proxy-endpoint: ${ROCKETMQ_PROXY_ENDPOINT:127.0.0.1:8081}
+  topic: ${ROCKETMQ_TOPIC:hola_rag_doc_change}
+  # 事务消息使用独立 Producer Group，不与其他类型消息共用
+  tx-producer-group: ${ROCKETMQ_TX_PRODUCER_GROUP:hola-rag-tx-producer-group}
+  consumer-group: ${ROCKETMQ_CONSUMER_GROUP:hola-rag-ingest-group}
+  # 分片索引主题：与文档变更主题分开（两类消息形状不同，共用主题会互相偷取）
+  index-topic: ${ROCKETMQ_INDEX_TOPIC:hola_rag_chunk_index}
+  parse-consumer-group: ${ROCKETMQ_PARSE_CONSUMER_GROUP:hola-rag-parse-group}
+  index-consumer-group: ${ROCKETMQ_INDEX_CONSUMER_GROUP:hola-rag-index-group}
+  # 消息不可见时长：拿到消息后多少秒内不 ack，broker 自动重试
+  invisible-duration-seconds: ${ROCKETMQ_INVISIBLE_SECONDS:30}
+  max-retry-times: ${ROCKETMQ_MAX_RETRY_TIMES:3}
+  batch-max-message-num: ${ROCKETMQ_BATCH_SIZE:10}
+
+# ---- Elasticsearch（关键词召回 BM25）----
+elasticsearch:
+  uris: ${ELASTICSEARCH_URIS:http://127.0.0.1:9200}
+  index-name: ${ELASTICSEARCH_INDEX:hola_rag_chunk}
+  # 建索引分词器（IK 优先）；部署环境无 IK 插件时降级为 smartcn / standard
+  index-analyzer: ${ELASTICSEARCH_INDEX_ANALYZER:ik_max_word}
+  search-analyzer: ${ELASTICSEARCH_SEARCH_ANALYZER:ik_smart}
+
+# ---- Qdrant（稠密向量召回）----
+qdrant:
+  rest-url: ${QDRANT_REST_URL:http://127.0.0.1:6333}
+  collection-name: ${QDRANT_COLLECTION:hola_rag_chunk}
+  embedding-dimension: ${QDRANT_EMBEDDING_DIMENSION:1024}
+
+# ---- Resilience4j：每类依赖独立实例（README §7.2 第 1 项）----
+resilience4j:
+  # 注解嵌套顺序（外→内）：熔断 → 重试 → 超时 → 舱壁。
+  # 重试在超时<b>之外</b>：每次尝试各自受超时约束，重试等待不占用单次尝试的预算；
+  # 熔断在最外层：熔断器看到的是「一次逻辑调用」的最终结果，而不是单次尝试。
+  circuitbreaker:
+    circuitBreakerAspectOrder: 0
+    instances:
+      embedding: { slidingWindowSize: 20, minimumNumberOfCalls: 10, failureRateThreshold: 50, waitDurationInOpenState: 30s, slowCallDurationThreshold: 2s }
+      qdrant: { slidingWindowSize: 20, minimumNumberOfCalls: 10, failureRateThreshold: 50, waitDurationInOpenState: 15s }
+      keyword: { slidingWindowSize: 20, minimumNumberOfCalls: 10, failureRateThreshold: 50, waitDurationInOpenState: 15s }
+      mysql: { slidingWindowSize: 20, minimumNumberOfCalls: 10, failureRateThreshold: 50, waitDurationInOpenState: 15s }
+  timelimiter:
+    timeLimiterAspectOrder: 2
+    instances:
+      embedding: { timeoutDuration: 150ms }
+      qdrant: { timeoutDuration: 100ms }
+      keyword: { timeoutDuration: 200ms }
+      mysqlLookup: { timeoutDuration: 150ms }
+      retrieve: { timeoutDuration: 800ms }
+  retry:
+    retryAspectOrder: 1
+    instances:
+      # 只对可重试异常重试：参数错误等确定性失败重试没有意义
+      embedding: { maxAttempts: 2, waitDuration: 200ms, retryExceptions: [java.io.IOException, java.util.concurrent.TimeoutException] }
+  bulkhead:
+    bulkheadAspectOrder: 3
+    instances:
+      ingest: { maxConcurrentCalls: 4 }
+
+# ---- 检索参数 ----
+retrieval:
+  # 单次检索返回条数上限（防止大 topK 拖垮召回）
+  max-top-k: ${RETRIEVAL_MAX_TOP_K:50}
+  default-top-k: ${RETRIEVAL_DEFAULT_TOP_K:10}
+  # 检索审计（audit_query_log）
+  audit-enabled: ${RETRIEVAL_AUDIT_ENABLED:true}
+  # 全链路时间预算（毫秒）：预算耗尽即跳过后续通路，返回已召回的部分结果
+  budget-millis: ${RETRIEVAL_BUDGET_MILLIS:800}
+  # 查询词长度上限（超长截断并记录）
+  max-query-length: ${RETRIEVAL_MAX_QUERY_LENGTH:512}
+  # 单次返回正文的总字符上限（防大 chunk 撑爆上游上下文）
+  max-total-content-chars: ${RETRIEVAL_MAX_TOTAL_CONTENT_CHARS:20000}
+
+# ---- 百炼（DashScope）Embedding：兼容模式即 OpenAI 兼容协议 ----
+# 与 mcp-servers 同名同义。api-key 当前以配置项形式随应用分发（后续迁密钥管理）：
+#   环境变量 DASHSCOPE_API_KEY 仍可覆盖默认值，迁移时只需改环境变量/配置中心，无需改代码。
+#
+# ⚠️ 随仓的默认值当前<b>已被百炼侧封禁</b>（compatible-mode 与原生 API 均返回
+#    invalid_api_key / "API-key is blocked"）——它取自 mcp-servers 的配置，而那把 key 已失效。
+#    启用向量通路前必须换成有效 key（百炼控制台新建/轮换），否则每次 Embedding 调用都会失败，
+#    检索将持续降级为关键词通路（mode=keyword_only，不报错、不编造向量）。
+dashscope:
+  api-key: ${DASHSCOPE_API_KEY:sk-ws-H.ERYDLPY.L8gU.MEQCIGX03YaCpLs4ka5EvbyrFBBWxCrD5Niw9gZ2oxhvgkL9AiB6YolIS54wSPsbXYZ-_W55AXABpenBx0gqVj3SoFk8YA}
+  embedding-model: ${DASHSCOPE_EMBEDDING_MODEL:text-embedding-v3}
+  base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+  dimension: ${DASHSCOPE_DIMENSION:1024}
+
+rag:
+  recall:
+    vector-top-n: ${RAG_VECTOR_TOP_N:10}
+    keyword-top-n: ${RAG_KEYWORD_TOP_N:10}
+    rrf-k: ${RAG_RRF_K:60}
+  # 单字中文 query 降级为纯向量通路
+  single-char-query-degrade: ${RAG_SINGLE_CHAR_DEGRADE:true}
+  # 入库链路参数
+  ingest:
+    # PENDING 补偿扫描（§2.5.1 第三道兜底）：扫描间隔与滞留阈值
+    pending-scan-interval-ms: ${PENDING_SCAN_INTERVAL_MS:300000}
+    pending-scan-threshold-minutes: ${PENDING_SCAN_THRESHOLD_MINUTES:10}
+    pending-scan-batch-size: ${PENDING_SCAN_BATCH_SIZE:100}
+    # 单租户每分钟上传配额（超出返回 429）
+    # 注意与网关分工：网关限「请求次数」（按 IP/app_id，Redis 全局计数），
+    # 这里限「租户写入配额」——租户由服务端从身份头推导，网关判定不了，
+    # 且网关数不了单次上传的成本差异（1 个 50MB PDF 与 1 个 2KB 文本都是 1 次请求）
+    upload-quota-per-minute: ${UPLOAD_QUOTA_PER_MINUTE:10}
+    # 分片参数
+    max-chunk-length: ${RAG_MAX_CHUNK_LENGTH:1000}
+    overlap-length: ${RAG_OVERLAP_LENGTH:100}
+    min-chunk-length: ${RAG_MIN_CHUNK_LENGTH:50}
+    # 解析上限（超出按失败处理）
+    max-pages: ${RAG_MAX_PAGES:200}
+    max-cells: ${RAG_MAX_CELLS:50000}
+    max-content-bytes: ${RAG_MAX_CONTENT_BYTES:20971520}
+
+# ---- 网关直连来源校验（fail-safe）----
+mcp:
+  gateway-auth:
+    enabled: ${MCP_GATEWAY_AUTH_ENABLED:true}
+    token: ${MCP_GATEWAY_TOKEN:}
+    # 受保护路径：命中即强制网关凭证 + 最终用户身份校验
+    protected-paths: ${MCP_GATEWAY_PROTECTED_PATHS:/api/**}
+    # 豁免路径（探针等），优先级高于受保护路径
+    permit-paths: ${MCP_GATEWAY_PERMIT_PATHS:/actuator/**,/health,/liveness,/readiness}
+
+# ---- 对象存储：原始文件落 MinIO（多实例共享；MySQL 只存 object key）----
+object-store:
+  # minio = 生产（多实例共享）；local = 本地开发与测试（多实例不可用）
+  type: ${OBJECT_STORE_TYPE:minio}
+  endpoint: ${MINIO_ENDPOINT:http://127.0.0.1:9000}
+  access-key: ${MINIO_ACCESS_KEY:minioadmin}
+  secret-key: ${MINIO_SECRET_KEY:minioadmin}
+  bucket: ${MINIO_BUCKET:hola-rag}
+  local-root: ${OBJECT_STORE_LOCAL_ROOT:/var/lib/hola-rag/objects}
+
+# ---- 定时任务互斥（MySQL 分布式锁）----
+task-lock:
+  table-name: ${TASK_LOCK_TABLE:shedlock}
+  # 锁超时必须大于任务最长执行时间，否则任务未完成锁已过期
+  timeout-minutes: ${TASK_LOCK_TIMEOUT_MINUTES:30}
+
+# ---- 健康探针 ----
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+
+logging:
+  pattern:
+    # 实例标识贯穿日志，便于多实例排查。
+    # MDC 取值必须用 %X{key}，写成 %-20instance_id 会被 Logback 当作未知转换符而报 PARSER_ERROR
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] [%X{instance_id:-unknown}] %-5level %logger{36} - %msg%n"
+  level:
+    root: INFO
+    com.holarag: ${LOG_LEVEL:INFO}

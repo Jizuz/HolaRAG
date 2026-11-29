@@ -1,0 +1,16 @@
+# 本地开发 profile：Nacos 不可用时不影响启动（spring.config.import 使用 optional 前缀）
+spring:
+  cloud:
+    nacos:
+      config:
+        enabled: false
+      discovery:
+        enabled: false
+
+logging:
+  level:
+    com.holarag: DEBUG
+
+management:
+  health:
+    show-details: always

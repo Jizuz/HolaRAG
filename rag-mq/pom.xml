@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.holarag</groupId>
+        <artifactId>hola-rag</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>hola-rag-mq</artifactId>
+    <name>hola-rag-mq</name>
+    <description>RocketMQ 事务消息生产与 SimpleConsumer 拉模式消费</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.holarag</groupId>
+            <artifactId>hola-rag-common</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <!-- RocketMQ 5.x gRPC 客户端（Proxy 端点） -->
+        <dependency>
+            <groupId>org.apache.rocketmq</groupId>
+            <artifactId>rocketmq-client-java</artifactId>
+        </dependency>
+
+        <!-- 幂等与事务日志落库 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-context</artifactId>
+        </dependency>
+    </dependencies>
+</project>
