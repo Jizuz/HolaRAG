@@ -18,6 +18,8 @@ public class ParseException extends RuntimeException {
         EMPTY_CONTENT,
         /** 超出解析上限。 */
         LIMIT_EXCEEDED,
+        /** 超时（抓取未在时限内完成）。 */
+        TIMEOUT,
         /** 上游校验不通过（大小/类型/SSRF）。 */
         REJECTED
     }

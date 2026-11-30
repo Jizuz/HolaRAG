@@ -10,6 +10,7 @@ import com.holarag.core.ingest.DocumentMetadataRepository;
 import com.holarag.core.ingest.IngestRepository;
 import com.holarag.core.ingest.JdbcChunkStore;
 import com.holarag.core.objectstore.DocumentObjectStore;
+import com.holarag.core.parsing.WebCrawler;
 import com.holarag.core.parsing.DocumentParserRegistry;
 import com.holarag.core.parsing.SsrfGuard;
 import com.holarag.core.parsing.TikaDocumentParser;
@@ -21,6 +22,12 @@ import com.holarag.web.ingest.DocumentChangeHandler;
 import com.holarag.web.ingest.DocumentIngestDispatcher;
 import com.holarag.web.ingest.DocumentIngestPipeline;
 import com.holarag.web.ingest.DocumentStatusReader;
+import com.holarag.web.ingest.DocumentIngestController;
+import com.holarag.web.ingest.DocumentIngestWriter;
+import com.holarag.web.ingest.DocumentTextIngestOperation;
+import com.holarag.web.ingest.DocumentTextIngestService;
+import com.holarag.web.ingest.DocumentWebCrawlOperation;
+import com.holarag.web.ingest.DocumentWebCrawlService;
 import com.holarag.web.ingest.DocumentUploadController;
 import com.holarag.web.ingest.DocumentUploadOperation;
 import com.holarag.web.ingest.TenantUploadQuota;
@@ -32,6 +39,9 @@ import com.holarag.web.ingest.PendingCompensationScanner;
 import com.holarag.web.ingest.PendingCompensationTask;
 import com.holarag.web.ingest.IngestOperation;
 import com.holarag.web.ingest.MetadataDocumentStatusReader;
+
+import io.github.resilience4j.bulkhead.Bulkhead;
+import io.github.resilience4j.bulkhead.BulkheadRegistry;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -157,14 +167,20 @@ public class IngestConfig {
      * 上传编排：校验 → 落对象存储 → 写权威源 → 投递事务消息。
      */
     @Bean
+    public DocumentIngestWriter documentIngestWriter(
+            com.holarag.core.auth.GatewayIdentityResolver identityResolver,
+            DocumentObjectStore objectStore,
+            DocumentMetadataRepository metadataRepository,
+            TxMessageProducer producer,
+            TenantUploadQuota uploadQuota) {
+        return new DocumentIngestWriter(identityResolver, objectStore, metadataRepository,
+                producer, uploadQuota);
+    }
+
+    @Bean
     public DocumentUploadOperation documentUploadOperation(UploadGuard uploadGuard,
-                                                           com.holarag.core.auth.GatewayIdentityResolver identityResolver,
-                                                           DocumentObjectStore objectStore,
-                                                           DocumentMetadataRepository metadataRepository,
-                                                           TxMessageProducer producer,
-                                                           TenantUploadQuota uploadQuota) {
-        return new DocumentUploadService(uploadGuard, identityResolver, objectStore,
-                metadataRepository, producer, uploadQuota);
+                                                           DocumentIngestWriter ingestWriter) {
+        return new DocumentUploadService(uploadGuard, ingestWriter);
     }
 
     /**
@@ -205,6 +221,46 @@ public class IngestConfig {
     public PendingCompensationTask pendingCompensationTask(PendingCompensationScan scanner,
                                                            TaskLock taskLock) {
         return new PendingCompensationTask(scanner, taskLock);
+    }
+
+    /**
+     * 抓取并发舱壁：抓取占用请求线程且最长可达超时上限，
+     * 舱壁把并发压在配置值以内，洪峰时快速失败而不是打满 Web 容器线程池。
+     *
+     * <p>实例配置来自 {@code resilience4j.bulkhead.instances.webCrawl}，
+     * 缺失即启动失败（fail-fast）——悄悄退回默认并发等于没有这层保护。
+     */
+    @Bean
+    public Bulkhead webCrawlBulkhead(BulkheadRegistry registry) {
+        return registry.bulkhead("webCrawl");
+    }
+
+    /**
+     * 网页抓取入库。
+     */
+    @Bean
+    public DocumentWebCrawlOperation documentWebCrawlOperation(DocumentIngestWriter ingestWriter,
+                                                               WebCrawler webCrawler,
+                                                               Bulkhead webCrawlBulkhead) {
+        return new DocumentWebCrawlService(ingestWriter, webCrawler, webCrawlBulkhead);
+    }
+
+    /**
+     * 粘贴文本入库（大小上限与文件上传一致）。
+     */
+    @Bean
+    public DocumentTextIngestOperation documentTextIngestOperation(DocumentIngestWriter ingestWriter,
+                                                                  IngestProperties properties) {
+        return new DocumentTextIngestService(ingestWriter, properties.getMaxUploadBytes());
+    }
+
+    /**
+     * 写入接口（网页抓取 / 粘贴文本）。
+     */
+    @Bean
+    public DocumentIngestController documentIngestController(DocumentWebCrawlOperation crawlOperation,
+                                                           DocumentTextIngestOperation textOperation) {
+        return new DocumentIngestController(crawlOperation, textOperation);
     }
 
     /**

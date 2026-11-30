@@ -116,6 +116,14 @@
 #    RocketMQ  :8081  Proxy 端点（gRPC，非 HTTP）
 #    Qdrant    :6333  稠密向量
 #    ES        :9200  关键词召回（需 IK 插件，见下）
+#
+# 1.1 RocketMQ 主题（broker 上需存在，缺主题会导致消费者启动失败）：
+#    hola_rag_doc_change   文档变更事件（含事务消息）
+#    hola_rag_chunk_index  分片索引事件
+#    docker exec rmqbroker sh mqadmin updateTopic -n rmqnamesrv:9876 \
+#      -c DefaultCluster -t hola_rag_doc_change
+#    docker exec rmqbroker sh mqadmin updateTopic -n rmqnamesrv:9876 \
+#      -c DefaultCluster -t hola_rag_chunk_index
 
 # 2. 构建并测试
 mvn clean test          # 单测不依赖外部服务；ES 集成测试在 ES 不可用时自动跳过
@@ -245,6 +253,11 @@ curl -s -X POST http://127.0.0.1:9200/_analyze -H 'Content-Type: application/jso
 > **原方案表述已修正**：`spring-ai-document-reader-*` 系列在 Maven 中央仓库**不存在**（metadata 为空，1.1.0-M3 返回 404），「基于 Spring AI Alibaba DocumentLoader 做扩展」无法照搬，解析层改用 Tika（覆盖 PDF/Word/Excel/HTML/Markdown/纯文本）+ jsoup（网页路径）。抽象层保持可插拔形态，后续接入其它解析实现无需改调用方。
 
 1. 支持输入源：本地文件上传、MinIO 文件引用、网页 URL 链接（统一为 `DocumentSource`）；
+   - **三条写入口共用一道写入闸门**（`DocumentIngestWriter`）：可见范围判定 → 租户写入配额 →
+     落对象存储 → `doc_info` 与 `tx_log` 同事务 → RocketMQ 事务消息。
+     鉴权口径、配额口径与事务语义不分叉（§2.10）；
+   - 写入口清单：`POST /api/v1/documents`（文件上传）、`POST /api/v1/documents/crawl`（网页抓取）、
+     `POST /api/v1/documents/text`（粘贴文本）；
 2. 解析能力：PDF、Word、Excel、CSV、Markdown、纯文本、HTML；网页 URL：抓取 → 正文提取（剔除导航栏、广告、页脚）→ 输出 Markdown 形态正文；
    - **PDF 无文本层（扫描件）当前按失败处理**：标记 `PARSE_FAILED`、原因「无文本层，待 OCR」。OCR 引擎接入属后续变更（§7.5），接入后该状态被直接消费，解析逻辑无需改动；
 3. 内容清洗：空白字符标准化，去除页眉页脚，特殊非法字符过滤；
@@ -528,7 +541,7 @@ public interface KeywordIndex {
 → 同时 MySQL 侧将全部 chunk 置 status=DELETED
 ```
 
-> **实现说明**（`DELETE /api/v1/admin/documents/{docId}`，见 §2.10）：
+> **实现说明**（`DELETE /api/v1/admin/documents/{docId}`，见 §2.11）：
 > ① 文档状态变更、**全部分片失效**与 `tx_log` 写入在**同一事务**内；
 > ② 文档版本 +1——删除后若有一条更早的 UPSERT 事件在途，消费端按版本判定丢弃，
 > 被删除的文档不会被旧事件复活；
@@ -680,7 +693,44 @@ public interface KeywordIndex {
 > 1. `tenant_id` 在 `doc_info` 与 `doc_chunk` 上均为 **NOT NULL**，且所有检索查询强制携带租户维度，不依赖调用方自觉传参；
 > 2. `doc_chunk.permission_tag` / `acl_group` 与 `doc_info` 保持一致，由写入链路单点维护，不允许业务代码各自拼装。
 
-### 2.10 知识库管理面接口
+### 2.10 写入通路的另外两条入口
+
+> 基址 `/api/v1/documents`，与文件上传同属写入通路。**授权口径与文件上传一致**
+> （业务域在可见范围内即可，不额外要求 `kb:{业务域}:write`）——
+> 那条写授权是给管理面的「改既有内容」用的，新增一份内容不需要。
+
+| 方法 | 路径 | 入参 | 说明 |
+|---|---|---|---|
+| POST | `/api/v1/documents/crawl` | `{url, bizDomain, title?, ownerDept?, permissionTags?, aclGroups?}` | 抓取网页正文并入库 |
+| POST | `/api/v1/documents/text` | `{title, content, bizDomain, ownerDept?, permissionTags?, aclGroups?}` | 粘贴文本并入库 |
+
+**写入口的共同约束**：
+
+- **先判定后动作**：身份鉴权与业务域可见范围判定在**任何网络访问或数据写入之前**完成；
+  越权请求既不发起网络访问，也不产生任何数据；
+- **正文以 Markdown 形态入库**：抓取正文已由 `WebCrawler` 提取并降噪，
+  存原始 HTML 会让解析端重复提取一遍，还把脚本与样式带进切分；
+  Markdown 让解析端走结构感知切分（章节路径得以保留）；
+- **标题三段兜底**：请求指定的标题 > 网页 `<title>` > URL——网页可能没有标题，
+  而标题是管理列表里唯一的可读标识；
+- **抓取并发有上界**：抓取占用请求线程且最长可达超时上限，
+  独立舱壁 `webCrawl`（默认并发 4）把并发压住，洪峰时快速返回 429 而不是打满 Web 容器线程池。
+
+**抓取失败时的错误语义**（分清「谁的错」）：
+
+| 状态码 | 含义 | 场景 |
+|---|---|---|
+| 400 | 请求不合法 | URL 缺失；协议不被允许；解析到内网地址；重定向目标被拒 |
+| 413 | 内容或资源超限 | 粘贴正文超限；响应体超限；重定向次数超限 |
+| 422 | 目标内容不可入库 | 网页正文为空 |
+| 502 | 上游抓取失败 | HTTP 非 2xx / 网络错误 |
+| 504 | 上游超时 | 抓取未在超时上限内完成 |
+| 429 | 限流 | 租户写入配额超限；抓取并发超限 |
+
+> 抓取的**安全边界**（协议白名单、禁止内网地址含重定向复检、响应体与超时上限）
+> 见 §7.1「网页抓取 SSRF」——该节的要求在本次变更中第一次有了真实的调用方。
+
+### 2.11 知识库管理面接口
 
 > 基址 `/api/v1/admin/documents`，与既有 `/api/v1/documents`（上传 / 状态查询）并存，既有接口路径与返回结构不变。
 >
@@ -715,9 +765,19 @@ public interface KeywordIndex {
   影响面超出「能不能看到」——业务域与授权组常是多人共享的可见范围，
   删除类操作不该由可见性隐含授权。
 
-> ⚠️ **网关侧待办**：DubheHub 当前未向 `X-User-Scopes` 注入功能 scope，
-> 网关补齐前**所有管理写操作一律 403**。这是刻意的 fail-safe：缺授权即拒绝，
-> 不降级为匿名可写。读能力不受影响，管理后台可先上线只读部分。
+> **scope 语法与网关同构**：`{domain}:{resource_id}:{action}`，claim 侧任一段可为 `*` 通配
+> （与 DubheHub 的 `scope_authz.scope_matches` 同一套规则）。因此 `kb:*:write`
+> 覆盖全部业务域的写授权，`kb:{业务域}:write` 只覆盖该业务域。
+> **通配只放宽功能授权，不放宽数据权限**：即便持有 `kb:*:write`，
+> 目标文档的业务域仍须在调用方的可见范围内（由授权映射推导），两道闸门是「与」的关系。
+>
+> **网关侧配套**（DubheHub OpenSpec 变更 `add-agent-scope-grant`，已交付）：
+> 网关**本身一直会注入** `X-User-Scopes`（取自令牌的 `scopes` claim，OBO 委托模式下取用户令牌的），
+> 真正缺的是**签发侧**——`POST /internal/agent/token` 此前「要什么给什么」，
+> 任何能访问该内网端点的服务都能签出 `kb:*:write` 这类令牌。该变更已补上
+> **按 agent 的 scope 授权白名单**（`t_agent_scope_grant`，默认 fail-safe：未授权即拒绝签发），
+> 并在 DubheHub 侧登记了 scope 词表。**调用方仍需持有** `kb:{业务域}:write`
+> （或已登记的 `kb:*:write`），否则引擎侧一律 403——缺授权即拒绝，不降级为匿名可写。
 
 **四种写操作的统一实现**：编辑 / 软删 / 恢复 / 重建索引都落成
 「**版本递增 + RocketMQ 事务消息**」，由既有入库流水线重新执行解析 → 切分 → 索引：
@@ -751,7 +811,7 @@ public interface KeywordIndex {
 | 列表 / 详情 | `AdminDocumentRepository` | 范围收窄在 **SQL 里**（租户 + 可见业务域 WHERE 条件），不把全租户文档拉进内存再过滤；列表默认排除已删除文档 |
 | 标题 | `doc_info.title`（`V7` 迁移） | 上传时由文件名去扩展名推导；列表支持标题关键字筛选（`LIKE`，关键字里的 `%` / `_` 按字面转义） |
 | 编排 | `DocumentAdminService` | 可见范围收窄 → 授权判定 → 权威源变更 → 事务消息投递 |
-| 写授权 | `AdminScopeChecker` | 精确到业务域：`kb:{业务域}:write` |
+| 写授权 | `AdminScopeChecker` | 精确到业务域：`kb:{业务域}:write`（通配语义见本节开头） |
 | 文档与事务日志 | `DocumentMetadataRepository` | 文档状态变更、分片失效、`tx_log` 写入在**同一事务**；版本乐观校验防并发覆盖 |
 | 事务消息 | `TxMessageProducer` | 本地事务抛异常时**回滚**半消息——否则它会一直挂在 Broker 上被反复回查直至丢弃 |
 | 删除事件 | `DocumentChangeHandler` | 按操作类型分流：DELETE → 投递分片删除事件清理索引；UPSERT → 走解析入库；已删除文档的写入事件丢弃 |
@@ -925,7 +985,7 @@ Qdrant 别名原子切换指向新 collection
 11. **【P0 正确性】** 文档更新时旧 version chunk 的失效流程（§2.5.1）；RocketMQ 事务消息 + `tx_log` 回查保证 MySQL→MQ 不丢事件；PENDING 补偿扫描兜底；
 12. **【P0 文档写入安全】** 上传大小限制、扩展名白名单 + 魔数校验；网页抓取 SSRF 防护（协议白名单、内网 IP 拦截、重定向限制）——✅ 已实现：`UploadGuard`（大小/扩展名/魔数/伪装检测）、`SsrfGuard`（协议白名单、全 A 记录逐个校验、重定向复检）、`WebCrawler`（响应体/超时/重定向三重上限，连接固定到已校验 IP）；病毒扫描与解析沙箱见 §7.1 剩余项。**上传接口已接线**：`POST /api/v1/documents` 复用 `UploadGuard`，校验失败不落任何数据。
 
-13. **【P0 知识库管理面】** 文档列表 / 详情 / 编辑 / 软删 / 恢复 / 重建索引——✅ 已实现（`/api/v1/admin/documents/*`，见 §2.10）：列表与详情按可见范围在 SQL 层收窄；写操作需 `kb:{业务域}:write` 授权；软删走 RocketMQ 事务消息（DELETE）并级联失效分片；⏳ 部署前提：DubheHub 注入功能 scope，否则管理写操作一律 403。
+13. **【P0 知识库管理面】** 文档列表 / 详情 / 编辑 / 软删 / 恢复 / 重建索引——✅ 已实现（`/api/v1/admin/documents/*`，见 §2.11）：列表与详情按可见范围在 SQL 层收窄；写操作需 `kb:{业务域}:write` 授权；软删走 RocketMQ 事务消息（DELETE）并级联失效分片；⏳ 部署前提：DubheHub 注入功能 scope，否则管理写操作一律 403。
 
 **V1.1 迭代：**
 
@@ -1020,11 +1080,12 @@ MCP 工具方法（@McpTool）
 3. **`X-MCP-Token` 不参与数据权限判定**：它只是来源校验，不含用户语义；
 4. **身份头缺失即拒绝**：无 `X-User-Id` 时按「无身份」处理，返回 401，**不降级为全库检索**；
 5. **服务直连场景**：RAG 应用自身保留 JWT Resource Server 能力（供不经网关的内部调用），但生产主链路走网关；
-6. **管理写操作需要显式功能授权**：管理面（§2.10）的**写**操作要求 scope 中含
+6. **管理写操作需要显式功能授权**：管理面（§2.11）的**写**操作要求 scope 中含
    `kb:{业务域}:write`（读取不要求，读取范围由授权映射推导）——
    写操作改变权威源与索引，影响面超出「能不能看到」。
-   **网关注入形态待定**：DubheHub 当前未注入功能 scope，网关补齐前管理写操作一律 403
-   （fail-safe，不降级为匿名可写）。
+   scope 语法与网关同构（`{domain}:{resource_id}:{action}`，claim 侧任一段可为 `*` 通配）；
+   **通配只放宽功能授权，不放宽数据权限**（业务域仍须在可见范围内）。
+   网关侧的配套（签发侧 scope 授权白名单）见 DubheHub OpenSpec 变更 `add-agent-scope-grant`。
 
 **与既有实现的对齐点**：
 

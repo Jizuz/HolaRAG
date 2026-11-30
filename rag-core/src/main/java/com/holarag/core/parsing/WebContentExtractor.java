@@ -30,6 +30,23 @@ public class WebContentExtractor {
             "article", "main", "[role=main]", "#content", ".content", ".article", ".post");
 
     /**
+     * 提取网页标题（{@code <title>}).
+     *
+     * <p>标题是管理面列表里唯一的可读标识——没有它，列表只能显示一串 URL。
+     *
+     * @param html 原始 HTML
+     * @return 页面标题；无标题时返回空串
+     */
+    public String extractTitle(String html) {
+        if (html == null || html.isBlank()) {
+            return "";
+        }
+        Document document = Jsoup.parse(html);
+        String title = document.title();
+        return title == null ? "" : title.trim();
+    }
+
+    /**
      * 提取网页正文。
      *
      * @param html 原始 HTML

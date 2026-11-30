@@ -92,13 +92,37 @@ public class WebCrawler implements AutoCloseable {
     }
 
     /**
-     * 抓取网页并提取正文。
+     * 抓取到的页面。
+     *
+     * @param title 页面标题（无标题时为空串）
+     * @param content Markdown 形态正文
+     * @param finalUrl 跟随重定向后的最终 URL
+     */
+    public record CrawledPage(String title, String content, String finalUrl) {
+    }
+
+    /**
+     * 抓取网页并提取正文（只返回正文）。
      *
      * @param url 目标 URL
      * @return Markdown 形态正文
      * @throws ParseException 校验不通过 / 超限 / 抓取失败 / 正文为空
      */
     public String fetch(String url) {
+        return fetchPage(url).content();
+    }
+
+    /**
+     * 抓取网页，返回标题与正文。
+     *
+     * <p>标题与正文一并返回：管理面需要标题做可读标识，而正文提取已经在这一层完成，
+     * 再让调用方自己取一次标题就得把原始 HTML 也带出去。
+     *
+     * @param url 目标 URL
+     * @return 抓取结果
+     * @throws ParseException 校验不通过 / 超限 / 抓取失败 / 正文为空
+     */
+    public CrawledPage fetchPage(String url) {
         long deadline = System.nanoTime() + limits.timeout().toNanos();
         String currentUrl = url;
         int redirects = 0;
@@ -150,9 +174,10 @@ public class WebCrawler implements AutoCloseable {
                 if (content.isBlank()) {
                     throw new ParseException(ParseException.Reason.EMPTY_CONTENT, "网页正文为空");
                 }
-                return content;
+                return new CrawledPage(extractor.extractTitle(html), content, currentUrl);
             } catch (SocketTimeoutException e) {
-                throw new ParseException(ParseException.Reason.LIMIT_EXCEEDED,
+                // 超时单独成原因：它不是「资源超限」，调用方需要区分「等一等」与「换个地址」
+                throw new ParseException(ParseException.Reason.TIMEOUT,
                         "抓取超时: 超过 " + limits.timeout().toMillis() + "ms", e);
             } catch (IOException e) {
                 throw new ParseException(ParseException.Reason.PARSE_ERROR,

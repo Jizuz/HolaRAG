@@ -78,6 +78,13 @@ class WebCrawlerTest {
             exchange.getResponseHeaders().add("Location", "/ok");
             respond(exchange, 302, "");
         });
+        server.createContext("/titled", exchange ->
+                respond(exchange, 200,
+                        "<html><head><title>员工手册</title></head>"
+                                + "<body><article><p>正文内容</p></article></body></html>"));
+        server.createContext("/untitled", exchange ->
+                respond(exchange, 200,
+                        "<html><body><article><p>正文内容</p></article></body></html>"));
         server.createContext("/redirect-internal", exchange -> {
             exchange.getResponseHeaders().add("Location", "http://internal.corp/secret");
             respond(exchange, 302, "");
@@ -114,7 +121,7 @@ class WebCrawlerTest {
         assertThatCode(() -> crawler.fetch(url("/slow")))
                 .isInstanceOf(ParseException.class)
                 .satisfies(e -> assertThat(((ParseException) e).reason())
-                        .isEqualTo(ParseException.Reason.LIMIT_EXCEEDED))
+                        .isEqualTo(ParseException.Reason.TIMEOUT))
                 .satisfies(e -> assertThat(e.getMessage()).contains("超时"));
     }
 
@@ -158,6 +165,30 @@ class WebCrawlerTest {
 
         assertThat(content).contains("标题").contains("正文内容");
         assertThat(content).doesNotContain("导航栏").doesNotContain("页脚");
+    }
+
+    @Test
+    @DisplayName("抓取返回页面标题与正文")
+    void fetchPageReturnsTitleAndContent() {
+        WebCrawler.CrawledPage page = crawler.fetchPage(url("/titled"));
+
+        assertThat(page.title()).isEqualTo("员工手册");
+        assertThat(page.content()).contains("正文内容");
+    }
+
+    @Test
+    @DisplayName("页面没有标题时标题为空，正文照常返回")
+    void fetchPageWithoutTitleReturnsEmptyTitle() {
+        WebCrawler.CrawledPage page = crawler.fetchPage(url("/untitled"));
+
+        assertThat(page.title()).isEmpty();
+        assertThat(page.content()).contains("正文内容");
+    }
+
+    @Test
+    @DisplayName("既有 fetch 行为不变：只返回正文")
+    void fetchStillReturnsContentOnly() {
+        assertThat(crawler.fetch(url("/titled"))).contains("正文内容");
     }
 
     @Test

@@ -101,9 +101,14 @@ resilience4j:
       # 只对可重试异常重试：参数错误等确定性失败重试没有意义
       embedding: { maxAttempts: 2, waitDuration: 200ms, retryExceptions: [java.io.IOException, java.util.concurrent.TimeoutException] }
   bulkhead:
-    bulkheadAspectOrder: 3
+    # 注：bulkhead 没有切面（不像 circuitBreaker/retry/timelimiter 需要 aspect 顺序），
+    # 写 resilience4j.bulkhead.bulkhead-aspect-order 会让属性绑定失败 → 应用起不来
     instances:
       ingest: { maxConcurrentCalls: 4 }
+      # 网页抓取：抓取占用请求线程且最长可达超时上限，
+      # 独立舱壁把并发压住，抓取洪峰时快速失败（429）而不是打满 Web 容器线程池。
+      # 与 ingest 分开：抓取与解析是两种资源，混用会让抓取挤掉解析。
+      webCrawl: { maxConcurrentCalls: 4 }
 
 # ---- 检索参数 ----
 retrieval:

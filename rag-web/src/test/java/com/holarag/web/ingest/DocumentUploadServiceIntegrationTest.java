@@ -95,11 +95,7 @@ class DocumentUploadServiceIntegrationTest {
         service = new DocumentUploadService(
                 new UploadGuard(MAX_UPLOAD_BYTES,
                         List.of("pdf", "markdown", "text", "csv", "word", "excel", "html")),
-                new GatewayIdentityResolver(new StubAclRepository()),
-                objectStore,
-                new DocumentMetadataRepository(jdbc),
-                new TxMessageProducer(broker, "hola_rag_doc_change",
-                        new com.fasterxml.jackson.databind.ObjectMapper()));
+                writer(objectStore, new DocumentMetadataRepository(jdbc)));
     }
 
     @AfterEach
@@ -209,20 +205,17 @@ class DocumentUploadServiceIntegrationTest {
         DocumentUploadService failing = new DocumentUploadService(
                 new UploadGuard(MAX_UPLOAD_BYTES,
                         List.of("pdf", "markdown", "text", "csv", "word", "excel", "html")),
-                new GatewayIdentityResolver(new StubAclRepository()),
-                new LocalFileDocumentObjectStore(objectRoot),
-                new DocumentMetadataRepository(jdbc) {
-                    @Override
-                    public void insertPendingDocument(String txId, String docId, String tenantId,
-                                                      String objectKey, String docType, String title,
-                                                      String bizDomain, String ownerDept,
-                                                      List<String> permissionTags,
-                                                      List<String> aclGroups, long version) {
-                        throw new IllegalStateException("模拟落库失败");
-                    }
-                },
-                new TxMessageProducer(broker, "hola_rag_doc_change",
-                        new com.fasterxml.jackson.databind.ObjectMapper()));
+                writer(new LocalFileDocumentObjectStore(objectRoot),
+                        new DocumentMetadataRepository(jdbc) {
+                            @Override
+                            public void insertPendingDocument(String txId, String docId, String tenantId,
+                                                              String objectKey, String docType, String title,
+                                                              String bizDomain, String ownerDept,
+                                                              List<String> permissionTags,
+                                                              List<String> aclGroups, long version) {
+                                throw new IllegalStateException("模拟落库失败");
+                            }
+                        }));
 
         assertThatThrownBy(() -> failing.upload(identity(),
                 command("doc.md", "# 标题".getBytes(StandardCharsets.UTF_8), "hr")))
@@ -236,6 +229,17 @@ class DocumentUploadServiceIntegrationTest {
     }
 
     // ---------- 夹具 ----------
+
+    private DocumentIngestWriter writer(DocumentObjectStore objectStore,
+                                        DocumentMetadataRepository metadataRepository) {
+        return new DocumentIngestWriter(
+                new GatewayIdentityResolver(new StubAclRepository()),
+                objectStore,
+                metadataRepository,
+                new TxMessageProducer(broker, "hola_rag_doc_change",
+                        new com.fasterxml.jackson.databind.ObjectMapper()),
+                null);
+    }
 
     private GatewayIdentity identity() {
         return new GatewayIdentity("user-1", Set.of("kb:hr:read"));

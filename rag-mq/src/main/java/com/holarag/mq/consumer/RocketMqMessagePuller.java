@@ -25,6 +25,15 @@ public class RocketMqMessagePuller implements MessagePuller {
 
     private static final Logger log = LoggerFactory.getLogger(RocketMqMessagePuller.class);
 
+    /**
+     * 长轮询等待时长。
+     *
+     * <p><b>必须设置</b>：RocketMQ 5.x 的 SimpleConsumer 在 build() 时校验
+     * awaitDuration，未设置直接抛「awaitDuration has not been set yet」。
+     * 取 5 秒：既能让 broker 攒一批消息再推，又不至于让消费线程长时间挂在一次拉取上。
+     */
+    private static final Duration AWAIT_DURATION = Duration.ofSeconds(5);
+
     private final SimpleConsumer simpleConsumer;
 
     public RocketMqMessagePuller(String proxyEndpoint,
@@ -45,6 +54,7 @@ public class RocketMqMessagePuller implements MessagePuller {
                     .setClientConfiguration(clientConfig)
                     .setConsumerGroup(consumerGroup)
                     .setSubscriptionExpressions(Collections.singletonMap(topic, filterExpression))
+                    .setAwaitDuration(AWAIT_DURATION)
                     .build();
         } catch (ClientException e) {
             throw new MqConsumerInitException("创建 SimpleConsumer 失败", e);

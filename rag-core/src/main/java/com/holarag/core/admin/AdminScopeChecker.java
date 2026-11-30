@@ -45,17 +45,40 @@ public class AdminScopeChecker {
             return false;
         }
         String expected = SCOPE_PREFIX + bizDomain.trim() + ":" + ACTION_WRITE;
-        return identity.scopes().stream().anyMatch(scope -> expected.equals(normalize(scope)));
+        return identity.scopes().stream().anyMatch(scope -> matches(scope, expected));
     }
 
     /**
-     * 规整 scope：去空白。
+     * scope 匹配：与 Agent 网关（DubheHub）同一套语义。
      *
-     * <p>不做其它加工——scope 是网关注入的既定格式，
-     * 猜错格式会让授权判定变成「宽松匹配」，那等于没有判定。
+     * <p>语法 {@code {domain}:{resource_id}:{action}}，<b>claim 侧任一段可为 {@code *} 通配</b>
+     * （网关的 {@code scope_authz.scope_matches} 规则）。两侧必须一致：
+     * 同一张令牌既可能被网关判定也可能被引擎判定，规则不同就会出现
+     * 「网关放行、引擎拒绝」或反过来的不可解释行为。
+     *
+     * <p><b>通配只放宽功能授权，不放宽数据权限</b>：即便持有 {@code kb:*:write}，
+     * 目标文档的业务域仍须在调用方的可见范围内（由授权映射推导），
+     * 两道闸门是「与」的关系。
+     *
+     * @param claim   令牌携带的 scope
+     * @param expected 期望的 scope
+     * @return true 表示命中
      */
-    private static String normalize(String scope) {
-        return scope == null ? "" : scope.trim();
+    static boolean matches(String claim, String expected) {
+        if (claim == null || expected == null) {
+            return false;
+        }
+        String[] claimSegments = claim.trim().split(":", -1);
+        String[] expectedSegments = expected.split(":", -1);
+        if (claimSegments.length != 3 || expectedSegments.length != 3) {
+            return false;
+        }
+        for (int i = 0; i < 3; i++) {
+            if (!"*".equals(claimSegments[i]) && !claimSegments[i].equals(expectedSegments[i])) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

@@ -80,4 +80,37 @@ class AdminScopeCheckerTest {
 
         assertThat(checker.canWrite(identity, " ")).isFalse();
     }
+
+    @Test
+    @DisplayName("通配业务域的写授权覆盖具体业务域")
+    void wildcardResourceSegmentCoversSpecificDomain() {
+        GatewayIdentity identity = new GatewayIdentity("u1", Set.of("kb:*:write"));
+
+        assertThat(checker.canWrite(identity, "hr")).isTrue();
+        assertThat(checker.canWrite(identity, "finance")).isTrue();
+    }
+
+    @Test
+    @DisplayName("通配业务域的只读授权不构成写授权")
+    void wildcardReadScopeIsNotWriteScope() {
+        GatewayIdentity identity = new GatewayIdentity("u1", Set.of("kb:*:read"));
+
+        assertThat(checker.canWrite(identity, "hr")).isFalse();
+    }
+
+    @Test
+    @DisplayName("通配 action 的 scope 覆盖写动作")
+    void wildcardActionSegmentCoversWrite() {
+        GatewayIdentity identity = new GatewayIdentity("u1", Set.of("kb:hr:*"));
+
+        assertThat(checker.canWrite(identity, "hr")).isTrue();
+    }
+
+    @Test
+    @DisplayName("通配 domain 的 scope 覆盖目标业务域")
+    void wildcardDomainSegmentCoversTarget() {
+        GatewayIdentity identity = new GatewayIdentity("u1", Set.of("*:hr:write"));
+
+        assertThat(checker.canWrite(identity, "hr")).isTrue();
+    }
 }

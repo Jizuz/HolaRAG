@@ -127,10 +127,12 @@ class UploadToIndexEndToEndIntegrationTest {
         uploadService = new DocumentUploadService(
                 new UploadGuard(1024 * 1024,
                         List.of("pdf", "markdown", "text", "csv", "word", "excel", "html")),
-                new GatewayIdentityResolver(new StubAclRepository()),
-                objectStore,
-                metadataRepository,
-                new TxMessageProducer(new StubBrokerGateway(), "hola_rag_doc_change", objectMapper));
+                new DocumentIngestWriter(
+                        new GatewayIdentityResolver(new StubAclRepository()),
+                        objectStore,
+                        metadataRepository,
+                        new TxMessageProducer(new StubBrokerGateway(), "hola_rag_doc_change", objectMapper),
+                        null));
 
         changeHandler = new DocumentChangeHandler(metadataRepository, objectStore,
                 dispatcher, properties, indexPublisher, new ChunkLifecycleRepository(jdbc));
