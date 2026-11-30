@@ -100,6 +100,9 @@
 | `V2__auth_audit.sql` | `acl_group`、`acl_user_group`、`audit_query_log` |
 | `V3__tx_message.sql` | `tx_log`、`mq_idempotent`、`index_version` |
 | `V4__ops_governance.sql` | `reconcile_report`、`rebuild_task`、`ingest_task`、`dlq_review` |
+| `V5__drop_mysql_fts.sql` | 移除 `doc_chunk` 的 MySQL FULLTEXT 索引（关键词召回改由 ES BM25 承担） |
+| `V6__acl_group_scope_columns.sql` | `acl_group` 补 `biz_domain` / `permission_tag`（可见范围的数据来源） |
+| `V7__document_title.sql` | `doc_info` 补 `title`（管理面展示与标题检索用） |
 | `V5__drop_mysql_fts.sql` | 移除 MySQL FULLTEXT 索引（关键词召回改由 ES 承担） |
 | `V6__acl_group_scope_columns.sql` | 为 `acl_group` 增加 `biz_domain` 与 `permission_tag`（授权组的作用域，使可见范围可由数据推导） |
 
@@ -525,6 +528,14 @@ public interface KeywordIndex {
 → 同时 MySQL 侧将全部 chunk 置 status=DELETED
 ```
 
+> **实现说明**（`DELETE /api/v1/admin/documents/{docId}`，见 §2.10）：
+> ① 文档状态变更、**全部分片失效**与 `tx_log` 写入在**同一事务**内；
+> ② 文档版本 +1——删除后若有一条更早的 UPSERT 事件在途，消费端按版本判定丢弃，
+> 被删除的文档不会被旧事件复活；
+> ③ 消费端按操作类型分流：DELETE 事件查出该文档的全部分片并投递分片删除事件，
+> 索引侧删除前**再以权威源分片状态复核**（分片已重新生效则不删），
+> 避免过期的删除事件把恢复后的内容从索引里抹掉。
+
 > 向量库删除允许异步延迟；查询链路 MySQL 回表会过滤 DELETED 数据，向量库没删干净不影响业务正确性。
 >
 > **注意**：MySQL 侧的 chunk 失效必须与向量库删除**同批执行**，不能只做后者。否则回表仍会查到 status=ACTIVE 的分片，删除语义失效。
@@ -668,6 +679,85 @@ public interface KeywordIndex {
 > **表设计的两个硬性约束**：
 > 1. `tenant_id` 在 `doc_info` 与 `doc_chunk` 上均为 **NOT NULL**，且所有检索查询强制携带租户维度，不依赖调用方自觉传参；
 > 2. `doc_chunk.permission_tag` / `acl_group` 与 `doc_info` 保持一致，由写入链路单点维护，不允许业务代码各自拼装。
+
+### 2.10 知识库管理面接口
+
+> 基址 `/api/v1/admin/documents`，与既有 `/api/v1/documents`（上传 / 状态查询）并存，既有接口路径与返回结构不变。
+>
+> **迁移背景**：RAG 引擎从 mcp-servers 迁出时，原 `KbDocAdminController`（`/rag/admin/doc/*`，9 个端点）随 RAG 代码一并删除，
+> 管理面一度没有落点；本节是该能力的落点（OpenSpec 变更 `add-document-admin-api`）。
+
+**端点**：
+
+| 方法 | 路径 | 说明 | 成功状态码 |
+|---|---|---|---|
+| GET | `/api/v1/admin/documents/page` | 分页列表：`bizDomain` / `status` / `keyword` / `page` / `size` | 200 |
+| GET | `/api/v1/admin/documents/{docId}` | 详情（元数据 + 生效分片数） | 200 |
+| PUT | `/api/v1/admin/documents/{docId}` | 编辑元数据（标题 / 业务域 / 归属部门 / 权限标签 / 授权组） | 202 |
+| DELETE | `/api/v1/admin/documents/{docId}` | 软删 | 202 |
+| POST | `/api/v1/admin/documents/{docId}/restore` | 恢复（仅对已删除文档生效） | 202 |
+| POST | `/api/v1/admin/documents/{docId}/reindex` | 重建索引（单文档粒度） | 202 |
+
+**错误语义**（各归其位，后台要能分清不同的问题）：
+
+| 状态码 | 含义 | 触发场景 |
+|---|---|---|
+| 401 | 缺少最终用户身份 | 网关未注入 `X-User-Id`（**不降级为匿名可读**） |
+| 403 | 越权 | 业务域不在可见范围；缺少 `kb:{业务域}:write` 写授权；租户归属歧义 |
+| 404 | 文档不存在**或不可见** | 两者不可区分——403 等于确认了该文档存在 |
+| 409 | 状态冲突 | 对非已删除文档执行恢复；版本被并发改动 |
+| 400 | 参数不合法 | 分页参数越界；按不可见业务域筛选 |
+
+**读写授权口径不同（刻意为之）**：
+
+- **读取**范围由授权映射推导（`acl_user_group` → `acl_group` → 业务域），scope 只能收窄；
+- **写入**额外要求网关注入的 scope 中含 `kb:{业务域}:write`。写操作改变权威源与索引，
+  影响面超出「能不能看到」——业务域与授权组常是多人共享的可见范围，
+  删除类操作不该由可见性隐含授权。
+
+> ⚠️ **网关侧待办**：DubheHub 当前未向 `X-User-Scopes` 注入功能 scope，
+> 网关补齐前**所有管理写操作一律 403**。这是刻意的 fail-safe：缺授权即拒绝，
+> 不降级为匿名可写。读能力不受影响，管理后台可先上线只读部分。
+
+**四种写操作的统一实现**：编辑 / 软删 / 恢复 / 重建索引都落成
+「**版本递增 + RocketMQ 事务消息**」，由既有入库流水线重新执行解析 → 切分 → 索引：
+
+| 操作 | 权威源变更（同事务） | 事务消息 | 后果 |
+|---|---|---|---|
+| 编辑 | 元数据字段 + **生效分片失效** + 版本 +1 | UPSERT | 重新入库 → 分片上的业务域 / 权限字段随之更新 |
+| 软删 | 文档 `DELETED` + **全部分片 `DELETED`** + 版本 +1 | DELETE | 索引侧清理该文档分片 |
+| 恢复 | 状态回到 `PENDING` + 版本 +1 | UPSERT | 重新入库产出分片与索引项 |
+| 重建索引 | 状态回到 `PENDING` + 版本 +1 | UPSERT | 同上（重跑解析切分，两侧索引与权威源重新对齐） |
+
+> **为什么软删要连分片一起失效**：回表按 `doc_chunk.status='ACTIVE'` 过滤，
+> 只改文档不改分片等于没删。两件事放在同一事务里，是为了让「文档已删但分片仍生效」
+> 这种状态在物理上无法出现。
+>
+> **为什么编辑也要在同一事务内失效旧分片**：权限字段变更是「收窄可见范围」的操作。
+> 若旧分片继续生效，重新入库的窗口里旧权限仍然可用——**收窄权限却仍可见**，
+> 比报错更糟。失效后文档在重新入库完成前处于「不可检索」，完成后按新权限恢复。
+>
+> **为什么恢复要重新入库而不是把旧分片改回生效**：分片内容寻址，重新入库才会产出
+> 与权威源一致的索引项；直接改状态会让索引与正文脱节。
+>
+> **重新入库的分片会重新生效**：`doc_chunk` 的写入是 `ON DUPLICATE KEY UPDATE`，
+> 必须同时复位 `status`——否则恢复后会出现「文档 ACTIVE、分片 DELETED」的空洞，
+> 表现为搜不到而非报错。
+
+**实现现状**：
+
+| 环节 | 实现 | 说明 |
+|---|---|---|
+| 列表 / 详情 | `AdminDocumentRepository` | 范围收窄在 **SQL 里**（租户 + 可见业务域 WHERE 条件），不把全租户文档拉进内存再过滤；列表默认排除已删除文档 |
+| 标题 | `doc_info.title`（`V7` 迁移） | 上传时由文件名去扩展名推导；列表支持标题关键字筛选（`LIKE`，关键字里的 `%` / `_` 按字面转义） |
+| 编排 | `DocumentAdminService` | 可见范围收窄 → 授权判定 → 权威源变更 → 事务消息投递 |
+| 写授权 | `AdminScopeChecker` | 精确到业务域：`kb:{业务域}:write` |
+| 文档与事务日志 | `DocumentMetadataRepository` | 文档状态变更、分片失效、`tx_log` 写入在**同一事务**；版本乐观校验防并发覆盖 |
+| 事务消息 | `TxMessageProducer` | 本地事务抛异常时**回滚**半消息——否则它会一直挂在 Broker 上被反复回查直至丢弃 |
+| 删除事件 | `DocumentChangeHandler` | 按操作类型分流：DELETE → 投递分片删除事件清理索引；UPSERT → 走解析入库；已删除文档的写入事件丢弃 |
+| 索引侧删除 | `DocumentIndexConsumer` | 删除前**以权威源为准**：分片已重新生效则不删，避免过期的删除事件抹掉恢复后的内容 |
+
+---
 
 ---
 
@@ -835,6 +925,8 @@ Qdrant 别名原子切换指向新 collection
 11. **【P0 正确性】** 文档更新时旧 version chunk 的失效流程（§2.5.1）；RocketMQ 事务消息 + `tx_log` 回查保证 MySQL→MQ 不丢事件；PENDING 补偿扫描兜底；
 12. **【P0 文档写入安全】** 上传大小限制、扩展名白名单 + 魔数校验；网页抓取 SSRF 防护（协议白名单、内网 IP 拦截、重定向限制）——✅ 已实现：`UploadGuard`（大小/扩展名/魔数/伪装检测）、`SsrfGuard`（协议白名单、全 A 记录逐个校验、重定向复检）、`WebCrawler`（响应体/超时/重定向三重上限，连接固定到已校验 IP）；病毒扫描与解析沙箱见 §7.1 剩余项。**上传接口已接线**：`POST /api/v1/documents` 复用 `UploadGuard`，校验失败不落任何数据。
 
+13. **【P0 知识库管理面】** 文档列表 / 详情 / 编辑 / 软删 / 恢复 / 重建索引——✅ 已实现（`/api/v1/admin/documents/*`，见 §2.10）：列表与详情按可见范围在 SQL 层收窄；写操作需 `kb:{业务域}:write` 授权；软删走 RocketMQ 事务消息（DELETE）并级联失效分片；⏳ 部署前提：DubheHub 注入功能 scope，否则管理写操作一律 403。
+
 **V1.1 迭代：**
 
 1. MQ 增量消费，文档写入异步解析切分；
@@ -927,7 +1019,12 @@ MCP 工具方法（@McpTool）
 2. **不自行解析或扩大 scope**：`X-User-Scopes` 只作为**可见范围的输入**，RAG 应用仍须按 §7.1 权限模型从 MySQL 查 `acl_user_group` 求交集，**不得直接用 scope 字符串拼权限**；
 3. **`X-MCP-Token` 不参与数据权限判定**：它只是来源校验，不含用户语义；
 4. **身份头缺失即拒绝**：无 `X-User-Id` 时按「无身份」处理，返回 401，**不降级为全库检索**；
-5. **服务直连场景**：RAG 应用自身保留 JWT Resource Server 能力（供不经网关的内部调用），但生产主链路走网关。
+5. **服务直连场景**：RAG 应用自身保留 JWT Resource Server 能力（供不经网关的内部调用），但生产主链路走网关；
+6. **管理写操作需要显式功能授权**：管理面（§2.10）的**写**操作要求 scope 中含
+   `kb:{业务域}:write`（读取不要求，读取范围由授权映射推导）——
+   写操作改变权威源与索引，影响面超出「能不能看到」。
+   **网关注入形态待定**：DubheHub 当前未注入功能 scope，网关补齐前管理写操作一律 403
+   （fail-safe，不降级为匿名可写）。
 
 **与既有实现的对齐点**：
 

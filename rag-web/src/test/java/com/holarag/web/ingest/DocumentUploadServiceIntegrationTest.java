@@ -152,6 +152,18 @@ class DocumentUploadServiceIntegrationTest {
     }
 
     @Test
+    @DisplayName("上传成功：doc_info.title 取文件名去扩展名")
+    void successfulUploadDerivesTitleFromFileName() {
+        DocumentUploadResult result = service.upload(identity(), command("员工手册.md",
+                "# 标题\n正文".getBytes(StandardCharsets.UTF_8), "hr"));
+        createdDocIds.add(result.docId());
+
+        String title = jdbc.queryForObject("SELECT title FROM doc_info WHERE doc_id = ?",
+                String.class, result.docId());
+        assertThat(title).isEqualTo("员工手册");
+    }
+
+    @Test
     @DisplayName("文件超限被拒绝，且不产生文档与事务日志")
     void oversizedUploadLeavesNoData() {
         byte[] tooLarge = new byte[(int) MAX_UPLOAD_BYTES + 1];
@@ -202,8 +214,9 @@ class DocumentUploadServiceIntegrationTest {
                 new DocumentMetadataRepository(jdbc) {
                     @Override
                     public void insertPendingDocument(String txId, String docId, String tenantId,
-                                                      String objectKey, String docType, String bizDomain,
-                                                      String ownerDept, List<String> permissionTags,
+                                                      String objectKey, String docType, String title,
+                                                      String bizDomain, String ownerDept,
+                                                      List<String> permissionTags,
                                                       List<String> aclGroups, long version) {
                         throw new IllegalStateException("模拟落库失败");
                     }

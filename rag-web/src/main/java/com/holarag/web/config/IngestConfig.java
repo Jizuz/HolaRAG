@@ -146,8 +146,11 @@ public class IngestConfig {
     public DocumentChangeHandler documentChangeHandler(DocumentMetadataRepository metadataRepository,
                                                        DocumentObjectStore objectStore,
                                                        DocumentIngestDispatcher dispatcher,
-                                                       IngestProperties properties) {
-        return new DocumentChangeHandler(metadataRepository, objectStore, dispatcher, properties);
+                                                       IngestProperties properties,
+                                                       ChunkIndexEventPublisher indexPublisher,
+                                                       ChunkLifecycleRepository chunkLifecycleRepository) {
+        return new DocumentChangeHandler(metadataRepository, objectStore, dispatcher, properties,
+                indexPublisher, chunkLifecycleRepository);
     }
 
     /**

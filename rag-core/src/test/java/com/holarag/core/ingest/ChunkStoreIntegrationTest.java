@@ -169,6 +169,32 @@ class ChunkStoreIntegrationTest {
     }
 
     @Test
+    @DisplayName("重新入库：已失效分片随新版本恢复生效")
+    void reingestedChunkBecomesActiveAgain() {
+        assumeTrue(available, "MySQL 不可用，跳过集成测试");
+        String docId = newDocId();
+        insertDocInfo(docId);
+        store = new JdbcChunkStore(jdbc);
+
+        Chunk chunk = new Chunk("可恢复正文", "recursive-character", "text", "",
+                "tenant-1", "domain-1", List.of("tag-a"), List.of("group-a"));
+        store.save(docId, 1L, List.of(chunk));
+        // 模拟软删：分片被置为失效
+        jdbc.update("UPDATE doc_chunk SET status = 'DELETED' WHERE doc_id = ?", docId);
+
+        // 恢复：同一内容随新版本重新入库
+        store.save(docId, 2L, List.of(chunk));
+
+        Map<String, Object> row = jdbc.queryForMap(
+                "SELECT status, version FROM doc_chunk WHERE doc_id = ?", docId);
+        assertThat(row.get("status")).isEqualTo("ACTIVE");
+        assertThat(((Number) row.get("version")).longValue()).isEqualTo(2L);
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(1) FROM doc_chunk WHERE doc_id = ?", Integer.class, docId);
+        assertThat(count).isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("缺租户的分片被拒绝入库，并记录原因")
     void chunkWithoutTenantIsRejected() {
         assumeTrue(available, "MySQL 不可用，跳过集成测试");

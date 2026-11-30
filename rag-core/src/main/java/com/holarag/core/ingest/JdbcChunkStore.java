@@ -117,6 +117,9 @@ public class JdbcChunkStore implements ChunkStore {
                     biz_domain = new.biz_domain,
                     permission_tag = new.permission_tag,
                     acl_group = new.acl_group,
+                    -- 重新入库即重新生效：软删后恢复会命中同一内容寻址标识，
+                    -- 不复位 status 会留下「文档 ACTIVE、分片 DELETED」的空洞（搜不到而非报错）
+                    status = 'ACTIVE',
                     version = new.version,
                     doc_version_no = new.doc_version_no
                 """, batchArgs));

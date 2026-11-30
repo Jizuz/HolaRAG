@@ -118,8 +118,13 @@ DELETE /api/v1/admin/documents/{docId}
 
 - **恢复**：`status` 置回 `PENDING`，版本 +1 → 重新入库产生新分片与索引项；
 - **重建索引**：版本 +1 → 同上（重跑解析切分，等价于重新产出索引）；
-- **编辑**：更新元数据字段，版本 +1 → 同上，
+- **编辑**：更新元数据字段，**并在该事务内把该文档的生效分片置为失效**，版本 +1 → 同上，
   分片的 `biz_domain` / `permission_tag` / `acl_group` 随新版本重新落库。
+
+  **为什么编辑也要失效旧分片**：权限字段变更是「收窄可见范围」的操作。
+  若旧分片继续生效，重新入库的窗口里旧权限仍然可用——**收窄权限却仍可见**，
+  比报错更糟。同一事务内失效后，文档在重新入库完成前处于「不可检索」，
+  重新入库完成后按新权限恢复。
 
 **为什么不单造一条「改元数据只更新索引」的通路**：分片上冗余了权限字段，
 改权限必然要重写分片；重写分片就要重新切分。绕开切分去改分片字段，
@@ -189,11 +194,17 @@ DELETE /api/v1/admin/documents/{docId}
 
 ### D10 装配位置与依赖方向
 
-- 持久化放 `rag-core/admin`：`rag-core` 已持有 `JdbcTemplate` 与事务模板，
-  管理面的 SQL 与 `DocumentMetadataRepository` 同级，依赖方向不倒挂；
-- 编排与 HTTP 放 `rag-web/admin`：与 `DocumentUploadService` 同构，
-  编排层持有 `GatewayIdentityResolver`、事务消息生产端等 web 侧依赖；
-- `rag-web` 依赖 `rag-core` + `rag-mq`，管理面不引入新的模块间依赖。
+- **读取**放 `rag-core/admin`（`AdminDocumentRepository`）：列表、详情、分片统计，
+  SQL 强制带租户与可见业务域条件；
+- **写入**放 `rag-core/ingest`（`DocumentMetadataRepository`）：它本就持有
+  「`doc_info` 与 `tx_log` 同事务」这一不变量，软删 / 恢复 / 编辑 / 重建索引
+  都要连事务日志一起写，拆到别处等于把这条不变量复制一份；
+- 编排与 HTTP 放 `rag-web/admin`（`DocumentAdminService` + `DocumentAdminController`）：
+  与 `DocumentUploadService` 同构，编排层持有 `GatewayIdentityResolver`、
+  事务消息生产端等 web 侧依赖；
+- `rag-web` 依赖 `rag-core` + `rag-mq`，管理面不引入新的模块间依赖；
+- **操作类型常量**（`UPSERT` / `DELETE`）放 `common`：写入侧据此写 `tx_log.operation`，
+  消息侧据此打标签，两边各写一份字面量迟早写歪。
 
 ## Risks / Trade-offs
 

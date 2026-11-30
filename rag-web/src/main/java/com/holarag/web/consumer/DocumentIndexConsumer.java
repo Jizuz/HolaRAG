@@ -2,6 +2,7 @@ package com.holarag.web.consumer;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.holarag.core.keyword.EsIndexManager;
+import com.holarag.core.ingest.ChunkStatusRepository;
 import com.holarag.mq.consume.BaseMessageConsumer;
 import com.holarag.web.ingest.ChunkDeleteEvent;
 import com.holarag.web.ingest.ChunkIndexEvent;
@@ -58,11 +59,15 @@ public class DocumentIndexConsumer extends BaseMessageConsumer {
                                                Consumer<ChunkIndexEvent> vectorWriter) {
         return create(consumerGroup, topic, maxRetryTimes, idempotencyStore, versionGuard,
                 acker, objectMapper, esIndexManager, vectorWriter, chunkId -> {
-                });
+                }, chunkId -> false);
     }
 
     /**
      * 创建消费者（含向量侧删除处理器）。
+     *
+     * <p><b>不校验权威源分片状态</b>：删除事件一律执行。
+     * 生产装配请用带 {@link ChunkStatusRepository} 的重载——
+     * 少了这道校验，过期的删除事件会把已恢复的分片从索引里抹掉。
      */
     public static DocumentIndexConsumer create(String consumerGroup,
                                                String topic,
@@ -74,8 +79,30 @@ public class DocumentIndexConsumer extends BaseMessageConsumer {
                                                EsIndexManager esIndexManager,
                                                Consumer<ChunkIndexEvent> vectorWriter,
                                                Consumer<String> vectorDeleter) {
-        Consumer<MessageView> handler =
-                message -> handle(message, objectMapper, esIndexManager, vectorWriter, vectorDeleter);
+        return create(consumerGroup, topic, maxRetryTimes, idempotencyStore, versionGuard,
+                acker, objectMapper, esIndexManager, vectorWriter, vectorDeleter, chunkId -> false);
+    }
+
+    /**
+     * 创建消费者（含向量侧删除处理器与权威源分片状态校验）。
+     *
+     * <p><b>删除前以权威源为准</b>：分片在权威源中已重新生效（文档已恢复）时
+     * 不从索引移除——否则过期的删除事件会把恢复后的内容抹掉，
+     * 表现为「搜不到」而非报错。
+     */
+    public static DocumentIndexConsumer create(String consumerGroup,
+                                               String topic,
+                                               int maxRetryTimes,
+                                               com.holarag.mq.idempotent.IdempotencyStore idempotencyStore,
+                                               com.holarag.mq.consume.VersionGuard versionGuard,
+                                               Consumer<MessageView> acker,
+                                               ObjectMapper objectMapper,
+                                               EsIndexManager esIndexManager,
+                                               Consumer<ChunkIndexEvent> vectorWriter,
+                                               Consumer<String> vectorDeleter,
+                                               ChunkStatusRepository chunkStatusRepository) {
+        Consumer<MessageView> handler = message -> handle(message, objectMapper, esIndexManager,
+                vectorWriter, vectorDeleter, chunkStatusRepository);
         return new DocumentIndexConsumer(consumerGroup, topic, maxRetryTimes,
                 idempotencyStore, versionGuard, acker, handler);
     }
@@ -84,10 +111,17 @@ public class DocumentIndexConsumer extends BaseMessageConsumer {
                                ObjectMapper objectMapper,
                                EsIndexManager esIndexManager,
                                Consumer<ChunkIndexEvent> vectorWriter,
-                               Consumer<String> vectorDeleter) {
+                               Consumer<String> vectorDeleter,
+                               ChunkStatusRepository chunkStatusRepository) {
         // 删除事件与写入事件用标签区分，避免靠消息体猜形状
         if (message.getTag().filter(TAG_DELETE::equals).isPresent()) {
             ChunkDeleteEvent deleteEvent = parseDelete(message, objectMapper);
+            // 权威源里该分片已重新生效 → 不删（文档已被恢复，删除事件已过期）
+            if (chunkStatusRepository != null && chunkStatusRepository.isActive(deleteEvent.chunkId())) {
+                log.info("[IndexConsumer] 分片已重新生效，跳过索引删除 chunkId={} docId={}",
+                        deleteEvent.chunkId(), deleteEvent.docId());
+                return;
+            }
             esIndexManager.deleteChunks(List.of(deleteEvent.chunkId()));
             vectorDeleter.accept(deleteEvent.chunkId());
             log.info("[IndexConsumer] 索引删除完成 chunkId={} docId={}",

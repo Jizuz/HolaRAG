@@ -79,6 +79,23 @@ class TxMessageProducerTest {
     }
 
     @Test
+    @DisplayName("本地事务抛异常时消息被回滚")
+    void localTransactionExceptionRollsBackMessage() {
+        RecordingSender sender = new RecordingSender();
+        TxMessageProducer producer = new TxMessageProducer(sender, "topic-1", new ObjectMapper());
+
+        assertThatThrownBy(() -> producer.sendInTransaction(
+                new TxMessagePayload("doc-1", "t1", 1L, TxMessagePayload.OP_UPSERT),
+                tx -> {
+                    throw new IllegalStateException("本地事务失败");
+                }))
+                .isInstanceOf(IllegalStateException.class);
+
+        // 半消息必须被回滚：否则它会一直挂在 Broker 上被反复回查直至被丢弃
+        assertThat(sender.steps).containsExactly("sendHalfMessage", "rollback");
+    }
+
+    @Test
     @DisplayName("消息 keys 携带事务 ID，供回查定位")
     void messageKeysCarryTxId() {
         RecordingSender sender = new RecordingSender();

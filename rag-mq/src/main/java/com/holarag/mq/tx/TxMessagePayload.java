@@ -1,5 +1,7 @@
 package com.holarag.mq.tx;
 
+import com.holarag.common.DocumentOperation;
+
 /**
  * 文档变更事件载荷。
  *
@@ -10,6 +12,6 @@ package com.holarag.mq.tx;
  */
 public record TxMessagePayload(String docId, String tenantId, long version, String operation) {
 
-    public static final String OP_UPSERT = "UPSERT";
-    public static final String OP_DELETE = "DELETE";
+    public static final String OP_UPSERT = DocumentOperation.UPSERT;
+    public static final String OP_DELETE = DocumentOperation.DELETE;
 }

@@ -41,6 +41,9 @@ public class DocumentUploadService implements DocumentUploadOperation {
     /** 类型校验所需的文件头字节数：足够覆盖各格式的魔数。 */
     private static final int HEAD_BYTES = 64 * 1024;
 
+    /** 标题长度上限（与 {@code doc_info.title} 列宽一致）。 */
+    private static final int MAX_TITLE_LENGTH = 255;
+
     private final UploadGuard uploadGuard;
     private final GatewayIdentityResolver identityResolver;
     private final DocumentObjectStore objectStore;
@@ -113,8 +116,8 @@ public class DocumentUploadService implements DocumentUploadOperation {
             TxMessagePayload payload = new TxMessagePayload(docId, visibility.tenantId(), version, TxMessagePayload.OP_UPSERT);
             producer.sendInTransaction(payload, txId -> {
                 metadataRepository.insertPendingDocument(txId, docId, visibility.tenantId(),
-                        objectKey, docType, command.bizDomain(), command.ownerDept(),
-                        command.permissionTags(), command.aclGroups(), version);
+                        objectKey, docType, deriveTitle(fileName, docId), command.bizDomain(),
+                        command.ownerDept(), command.permissionTags(), command.aclGroups(), version);
                 return true;
             });
         } catch (RuntimeException e) {
@@ -126,6 +129,32 @@ public class DocumentUploadService implements DocumentUploadOperation {
         log.info("[UploadService] 上传已受理 docId={} tenant={} domain={} type={} size={}",
                 docId, visibility.tenantId(), command.bizDomain(), docType, size);
         return new DocumentUploadResult(docId, "PENDING", version);
+    }
+
+    /**
+     * 由原始文件名推导文档标题（去扩展名）。
+     *
+     * <p><b>管理面靠标题区分文档</b>：{@code doc_info} 原本只有 object key，
+     * 列表页无法回答「这是什么文档」。
+     *
+     * @param fileName 原始文件名
+     * @param docId    文档 ID（文件名缺失时的兜底）
+     * @return 标题（长度不超过列宽）
+     */
+    private static String deriveTitle(String fileName, String docId) {
+        if (fileName == null || fileName.isBlank()) {
+            return docId;
+        }
+        String name = fileName.trim();
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) {
+            name = name.substring(0, dot);
+        }
+        name = name.trim();
+        if (name.isEmpty()) {
+            return docId;
+        }
+        return name.length() <= MAX_TITLE_LENGTH ? name : name.substring(0, MAX_TITLE_LENGTH);
     }
 
     /**

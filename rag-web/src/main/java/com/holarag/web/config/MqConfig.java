@@ -2,6 +2,7 @@ package com.holarag.web.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.holarag.core.keyword.EsIndexManager;
+import com.holarag.core.ingest.ChunkLifecycleRepository;
 import com.holarag.mq.consumer.PullingMessageConsumer;
 import com.holarag.mq.consumer.RocketMqMessagePuller;
 import com.holarag.mq.idempotent.JdbcIdempotencyStore;
@@ -141,7 +142,8 @@ public class MqConfig {
                                                        ObjectMapper objectMapper,
                                                        EsIndexManager esIndexManager,
                                                        ChunkVectorWriter vectorWriter,
-                                                       ChunkVectorDeleter vectorDeleter) {
+                                                       ChunkVectorDeleter vectorDeleter,
+                                                       ChunkLifecycleRepository chunkLifecycleRepository) {
         return DocumentIndexConsumer.create(
                 properties.getIndexConsumerGroup(),
                 properties.getIndexTopic(),
@@ -153,7 +155,8 @@ public class MqConfig {
                 objectMapper,
                 esIndexManager,
                 vectorWriter,
-                vectorDeleter);
+                vectorDeleter,
+                chunkLifecycleRepository);
     }
 
     /**

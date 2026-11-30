@@ -133,7 +133,7 @@ class UploadToIndexEndToEndIntegrationTest {
                 new TxMessageProducer(new StubBrokerGateway(), "hola_rag_doc_change", objectMapper));
 
         changeHandler = new DocumentChangeHandler(metadataRepository, objectStore,
-                dispatcher, properties);
+                dispatcher, properties, indexPublisher, new ChunkLifecycleRepository(jdbc));
     }
 
     @AfterEach

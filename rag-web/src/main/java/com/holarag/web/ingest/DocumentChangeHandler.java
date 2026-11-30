@@ -1,6 +1,8 @@
 package com.holarag.web.ingest;
 
+import com.holarag.common.DocumentOperation;
 import com.holarag.core.chunking.ChunkerContext;
+import com.holarag.core.ingest.ChunkLifecycleRepository;
 import com.holarag.core.ingest.DocumentMetadataRepository;
 import com.holarag.core.ingest.IngestRequest;
 import com.holarag.core.ingest.IngestResult;
@@ -11,6 +13,8 @@ import com.holarag.mq.tx.TxMessagePayload;
 import com.holarag.web.config.IngestProperties;
 
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
@@ -28,19 +32,28 @@ public class DocumentChangeHandler {
 
     private static final Logger log = LoggerFactory.getLogger(DocumentChangeHandler.class);
 
+    /** 文档状态：已删除。 */
+    private static final String STATUS_DELETED = "DELETED";
+
     private final DocumentMetadataRepository metadataRepository;
     private final DocumentObjectStore objectStore;
     private final DocumentIngestDispatcher dispatcher;
     private final IngestProperties properties;
+    private final ChunkIndexEventPublisher indexPublisher;
+    private final ChunkLifecycleRepository chunkLifecycleRepository;
 
     public DocumentChangeHandler(DocumentMetadataRepository metadataRepository,
                                  DocumentObjectStore objectStore,
                                  DocumentIngestDispatcher dispatcher,
-                                 IngestProperties properties) {
+                                 IngestProperties properties,
+                                 ChunkIndexEventPublisher indexPublisher,
+                                 ChunkLifecycleRepository chunkLifecycleRepository) {
         this.metadataRepository = metadataRepository;
         this.objectStore = objectStore;
         this.dispatcher = dispatcher;
         this.properties = properties;
+        this.indexPublisher = indexPublisher;
+        this.chunkLifecycleRepository = chunkLifecycleRepository;
     }
 
     /**
@@ -67,6 +80,19 @@ public class DocumentChangeHandler {
                     new IngestResult(payload.docId(), "SKIPPED", "事件版本过期", 0));
         }
 
+        // 删除事件：清理索引侧的分片，不进入解析流程
+        if (DocumentOperation.DELETE.equals(payload.operation())) {
+            return handleDelete(payload, record);
+        }
+
+        // 写入事件不得复活已删除的文档：删除后其分片已全部失效，
+        // 此时再跑一遍入库只会产出一批「文档已删、索引有内容」的错位数据
+        if (STATUS_DELETED.equals(record.status())) {
+            log.info("[ChangeHandler] 文档已删除，丢弃写入事件 docId={}", payload.docId());
+            return CompletableFuture.completedFuture(
+                    new IngestResult(payload.docId(), "SKIPPED", "文档已删除", 0));
+        }
+
         InputStream content = objectStore.open(record.objectKey());
         ChunkerContext chunkerContext = new ChunkerContext(
                 record.tenantId(), record.bizDomain(), record.permissionTags(), record.aclGroups(),
@@ -86,6 +112,34 @@ public class DocumentChangeHandler {
             closeQuietly(content);
             throw e;
         }
+    }
+
+    /**
+     * 处理删除事件：为该文档的全部分片投递删除事件。
+     *
+     * <p><b>文档已非删除态则跳过</b>：说明文档已被恢复或再次编辑，
+     * 此时清理索引会把刚恢复的内容从索引里抹掉——表现为「搜不到」而非报错。
+     */
+    private CompletableFuture<IngestResult> handleDelete(TxMessagePayload payload,
+                                                         DocumentMetadataRepository.IngestRecord record) {
+        if (!STATUS_DELETED.equals(record.status())) {
+            log.info("[ChangeHandler] 文档已非删除态，删除事件过期 docId={} status={}",
+                    record.docId(), record.status());
+            return CompletableFuture.completedFuture(
+                    new IngestResult(record.docId(), "SKIPPED", "删除事件过期", 0));
+        }
+        List<String> chunkIds = chunkLifecycleRepository.findChunkIds(record.docId());
+        if (!chunkIds.isEmpty()) {
+            List<ChunkDeleteEvent> events = new ArrayList<>(chunkIds.size());
+            for (String chunkId : chunkIds) {
+                events.add(new ChunkDeleteEvent(chunkId, record.docId(), payload.version()));
+            }
+            indexPublisher.publishDelete(events);
+            log.info("[ChangeHandler] 删除事件已投递索引清理 docId={} chunks={}",
+                    record.docId(), chunkIds.size());
+        }
+        return CompletableFuture.completedFuture(
+                new IngestResult(record.docId(), STATUS_DELETED, null, 0));
     }
 
     /**

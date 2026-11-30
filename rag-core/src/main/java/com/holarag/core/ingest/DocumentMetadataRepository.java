@@ -2,6 +2,7 @@ package com.holarag.core.ingest;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.holarag.common.DocumentOperation;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -54,6 +55,7 @@ public class DocumentMetadataRepository {
      * @param tenantId       租户
      * @param objectKey      对象存储键
      * @param docType        文档类型
+     * @param title          文档标题（管理面展示与标题检索用）
      * @param bizDomain      业务域
      * @param ownerDept      归属部门
      * @param permissionTags 权限标签
@@ -65,6 +67,7 @@ public class DocumentMetadataRepository {
                                       String tenantId,
                                       String objectKey,
                                       String docType,
+                                      String title,
                                       String bizDomain,
                                       String ownerDept,
                                       List<String> permissionTags,
@@ -73,12 +76,12 @@ public class DocumentMetadataRepository {
         String payload = toJson(new TxPayload(docId, tenantId, version));
         transactionTemplate.executeWithoutResult(status -> {
             jdbcTemplate.update("""
-                    INSERT INTO doc_info (doc_id, tenant_id, object_key, doc_type, biz_domain,
+                    INSERT INTO doc_info (doc_id, tenant_id, object_key, doc_type, title, biz_domain,
                                           owner_dept, permission_tag, acl_group, status,
                                           content_hash, version)
-                    VALUES (?, ?, ?, ?, ?, ?, CAST(? AS JSON), CAST(? AS JSON), 'PENDING', ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON), CAST(? AS JSON), 'PENDING', ?, ?)
                     """,
-                    docId, tenantId, objectKey, docType, bizDomain, ownerDept,
+                    docId, tenantId, objectKey, docType, title, bizDomain, ownerDept,
                     toJson(permissionTags), toJson(aclGroups), CONTENT_HASH_PENDING, version);
             jdbcTemplate.update("""
                     INSERT INTO tx_log (tx_id, aggregate_type, aggregate_id, tenant_id, version,
@@ -134,6 +137,188 @@ public class DocumentMetadataRepository {
         return rows.stream().findFirst();
     }
 
+    /**
+     * 软删文档：置为已删除、失效全部分片、写事务日志（同一事务）。
+     *
+     * <p><b>分片失效必须与文档状态同事务</b>：回表按 {@code doc_chunk.status='ACTIVE'}
+     * 过滤，只改文档不改分片等于没删。
+     *
+     * <p><b>版本乐观校验</b>：{@code expectedVersion} 与权威源不符时拒绝，
+     * 避免两个并发管理操作互相覆盖。
+     *
+     * @param txId           事务 ID（须与消息 key 一致）
+     * @param docId          文档 ID
+     * @param tenantId       租户 ID
+     * @param expectedVersion 期望的当前版本号
+     */
+    public void softDeleteDocument(String txId,
+                                   String docId,
+                                   String tenantId,
+                                   long expectedVersion) {
+        long newVersion = expectedVersion + 1;
+        transactionTemplate.executeWithoutResult(status -> {
+            int updated = jdbcTemplate.update("""
+                    UPDATE doc_info SET status = 'DELETED', status_reason = NULL, version = ?
+                    WHERE doc_id = ? AND tenant_id = ? AND version = ?
+                    """,
+                    newVersion, docId, tenantId, expectedVersion);
+            expectUpdated(updated, docId, expectedVersion);
+
+            // 分片失效：只动生效分片（历史版本分片本就是失效态）
+            jdbcTemplate.update("""
+                    UPDATE doc_chunk SET status = 'DELETED'
+                    WHERE doc_id = ? AND status = 'ACTIVE'
+                    """, docId);
+
+            insertTxLog(txId, docId, tenantId, newVersion, DocumentOperation.DELETE);
+        });
+        log.info("[MetadataRepository] 文档已软删 docId={} tenant={} version={}", docId, tenantId, newVersion);
+    }
+
+    /**
+     * 恢复文档：状态回到待处理、版本递增、写事务日志（同一事务）。
+     *
+     * <p>分片不在此处恢复——恢复靠重新入库重新产出分片，
+     * 直接把旧分片改回生效会让索引与正文脱节。
+     *
+     * @param txId            事务 ID
+     * @param docId           文档 ID
+     * @param tenantId        租户 ID
+     * @param expectedVersion 期望的当前版本号
+     */
+    public void restoreDocument(String txId,
+                                String docId,
+                                String tenantId,
+                                long expectedVersion) {
+        long newVersion = expectedVersion + 1;
+        transactionTemplate.executeWithoutResult(status -> {
+            int updated = jdbcTemplate.update("""
+                    UPDATE doc_info SET status = 'PENDING', status_reason = NULL, version = ?
+                    WHERE doc_id = ? AND tenant_id = ? AND version = ? AND status = 'DELETED'
+                    """,
+                    newVersion, docId, tenantId, expectedVersion);
+            expectUpdated(updated, docId, expectedVersion);
+
+            insertTxLog(txId, docId, tenantId, newVersion, DocumentOperation.UPSERT);
+        });
+        log.info("[MetadataRepository] 文档已恢复 docId={} tenant={} version={}", docId, tenantId, newVersion);
+    }
+
+    /**
+     * 重建索引：状态回到待处理、版本递增、写事务日志（同一事务）。
+     *
+     * <p>不直接操作索引：索引是派生数据，重建走「重新入库 → 重新产出分片 → 重新投递
+     * 索引事件」，与内容变更走同一条通路。
+     *
+     * @param txId            事务 ID
+     * @param docId           文档 ID
+     * @param tenantId        租户 ID
+     * @param expectedVersion 期望的当前版本号
+     */
+    public void reindexDocument(String txId,
+                                String docId,
+                                String tenantId,
+                                long expectedVersion) {
+        long newVersion = expectedVersion + 1;
+        transactionTemplate.executeWithoutResult(status -> {
+            int updated = jdbcTemplate.update("""
+                    UPDATE doc_info SET status = 'PENDING', status_reason = NULL, version = ?
+                    WHERE doc_id = ? AND tenant_id = ? AND version = ?
+                    """,
+                    newVersion, docId, tenantId, expectedVersion);
+            expectUpdated(updated, docId, expectedVersion);
+
+            insertTxLog(txId, docId, tenantId, newVersion, DocumentOperation.UPSERT);
+        });
+        log.info("[MetadataRepository] 文档重建索引已受理 docId={} version={}", docId, newVersion);
+    }
+
+    /**
+     * 编辑文档元数据：更新字段、版本递增、写事务日志（同一事务）。
+     *
+     * <p>版本递增是必要的：分片上冗余了业务域与权限字段，
+     * 元数据变更要靠重新入库落到分片上，而重新入库以版本区分。
+     *
+     * @param txId            事务 ID
+     * @param docId           文档 ID
+     * @param tenantId        租户 ID
+     * @param expectedVersion 期望的当前版本号
+     * @param title           新标题
+     * @param bizDomain       新业务域
+     * @param ownerDept       新归属部门
+     * @param permissionTags  新权限标签
+     * @param aclGroups       新授权组
+     */
+    public void updateDocumentMetadata(String txId,
+                                       String docId,
+                                       String tenantId,
+                                       long expectedVersion,
+                                       String title,
+                                       String bizDomain,
+                                       String ownerDept,
+                                       List<String> permissionTags,
+                                       List<String> aclGroups) {
+        long newVersion = expectedVersion + 1;
+        transactionTemplate.executeWithoutResult(status -> {
+            int updated = jdbcTemplate.update("""
+                    UPDATE doc_info SET title = ?, biz_domain = ?, owner_dept = ?,
+                                        permission_tag = CAST(? AS JSON),
+                                        acl_group = CAST(? AS JSON),
+                                        status = 'PENDING', status_reason = NULL,
+                                        version = ?
+                    WHERE doc_id = ? AND tenant_id = ? AND version = ?
+                    """,
+                    title, bizDomain, ownerDept,
+                    toJson(permissionTags), toJson(aclGroups), newVersion,
+                    docId, tenantId, expectedVersion);
+            expectUpdated(updated, docId, expectedVersion);
+
+            // 生效分片立即失效：权限字段变更必须在同一事务内生效，
+            // 否则「重新入库」的窗口里旧权限仍在生效——收窄权限却仍可见，是比报错更糟的结果
+            jdbcTemplate.update("""
+                    UPDATE doc_chunk SET status = 'DELETED'
+                    WHERE doc_id = ? AND status = 'ACTIVE'
+                    """, docId);
+
+            insertTxLog(txId, docId, tenantId, newVersion, DocumentOperation.UPSERT);
+        });
+        log.info("[MetadataRepository] 文档元数据已更新 docId={} version={}", docId, newVersion);
+    }
+
+    /**
+     * 写事务日志（回查依据）。
+     *
+     * <p>与业务写在同一事务内：缺了它，Broker 回查查不到记录只能返回未定，
+     * 消息会被反复回查直至丢弃（README §2.5.1）。
+     */
+    private void insertTxLog(String txId,
+                             String docId,
+                             String tenantId,
+                             long version,
+                             String operation) {
+        String payload = toJson(new TxPayload(docId, tenantId, version));
+        jdbcTemplate.update("""
+                INSERT INTO tx_log (tx_id, aggregate_type, aggregate_id, tenant_id, version,
+                                    operation, status, payload)
+                VALUES (?, ?, ?, ?, ?, ?, 'COMMITTED', CAST(? AS JSON))
+                """,
+                txId, AGGREGATE_TYPE_DOC, docId, tenantId, version, operation, payload);
+    }
+
+    /**
+     * 版本/状态校验失败时抛出冲突。
+     *
+     * <p>更新影响行数为 0 只有两种可能：文档不存在或不属于该租户，
+     * 或版本/状态与调用方读到的不一致（并发改动）。两者都不该被静默忽略。
+     */
+    private void expectUpdated(int updated, String docId, long expectedVersion) {
+        if (updated == 0) {
+            throw new DocumentOperationConflictException(
+                    "文档状态或版本已变化，操作被拒绝 docId=" + docId
+                            + " expectedVersion=" + expectedVersion);
+        }
+    }
+
     private List<String> parseTags(String raw) {
         if (raw == null || raw.isBlank()) {
             return List.of();
@@ -162,6 +347,7 @@ public class DocumentMetadataRepository {
      * @param tenantId       租户
      * @param objectKey      对象存储键
      * @param docType        文档类型
+     * @param title          文档标题（管理面展示与标题检索用）
      * @param bizDomain      业务域
      * @param ownerDept      归属部门
      * @param permissionTags 权限标签

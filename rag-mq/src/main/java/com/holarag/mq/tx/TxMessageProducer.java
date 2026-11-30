@@ -60,7 +60,18 @@ public class TxMessageProducer {
         // 半消息发送失败 → 本地事务不执行，业务数据不产生，无半提交问题
         gateway.sendHalfMessage(message, transaction);
 
-        boolean committed = Boolean.TRUE.equals(localTransaction.apply(txId));
+        boolean committed;
+        try {
+            committed = Boolean.TRUE.equals(localTransaction.apply(txId));
+        } catch (RuntimeException e) {
+            // 本地事务抛异常 → 事务实际已回滚，必须通知 Broker 回滚。
+            // 不回滚的话半消息会一直挂在 Broker 上被反复回查，
+            // 而回查因查不到 tx_log 只能返回未定，最终消息被静默丢弃。
+            gateway.rollback(transaction);
+            log.warn("[TxProducer] 本地事务异常，消息已回滚 txId={} docId={}: {}",
+                    txId, payload.docId(), e.getMessage());
+            throw e;
+        }
         if (committed) {
             gateway.commit(transaction);
             log.info("[TxProducer] 事务消息已提交 txId={} docId={} version={}",
