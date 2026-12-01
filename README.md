@@ -118,23 +118,49 @@
 #    ES        :9200  关键词召回（需 IK 插件，见下）
 #
 # 1.1 RocketMQ 主题（broker 上需存在，缺主题会导致消费者启动失败）：
-#    hola_rag_doc_change   文档变更事件（含事务消息）
-#    hola_rag_chunk_index  分片索引事件
+#    hola_rag_doc_change   文档变更事件——**必须是 TRANSACTION 类型**：
+#                           应用用 RocketMQ 事务消息投递，普通主题会被 broker 拒收
+#                           （actualMessageType=TRANSACTION, acceptMessageTypes=[NORMAL]），
+#                           表现为上传接口返回 400，而根因在消息投递侧
+#    hola_rag_chunk_index  分片索引事件（普通消息）
 #    docker exec rmqbroker sh mqadmin updateTopic -n rmqnamesrv:9876 \
-#      -c DefaultCluster -t hola_rag_doc_change
+#      -c DefaultCluster -t hola_rag_doc_change -a +message.type=TRANSACTION
 #    docker exec rmqbroker sh mqadmin updateTopic -n rmqnamesrv:9876 \
 #      -c DefaultCluster -t hola_rag_chunk_index
+#
+# 1.2 broker 对外通告地址（brokerIP1）必须可达：
+#     broker 与 proxy 同容器时用 127.0.0.1 即可（宿主机上的应用经已映射端口访问）；
+#     写成宿主机 LAN IP 时，**容器内连不通**（docker 端口映射不支持 hairpin），
+#     表现为消费者启动失败 "Expected the service SimpleConsumerImpl-1 [FAILED]"。
+#     配置在挂载的 broker.conf 里，改完需重启 broker 生效。
 
 # 2. 构建并测试
 mvn clean test          # 单测不依赖外部服务；ES 集成测试在 ES 不可用时自动跳过
 mvn install -DskipTests
 
 # 3. 启动
-mvn -pl rag-web spring-boot:run -Dspring-boot.run.profiles=dev
+#    本地若 Nacos 容器未映射 gRPC 端口（9848/9849），需关掉注册与配置拉取，
+#    否则启动会在 Nacos 连接上失败：
+mvn -pl rag-web spring-boot:run -Dspring-boot.run.profiles=dev \
+  -Dspring-boot.run.arguments="--spring.cloud.nacos.discovery.enabled=false \
+                                --spring.cloud.nacos.config.enabled=false"
 
 # 4. 验证
 curl http://127.0.0.1:8080/actuator/health
 ```
+
+> **本地最小验证**（需要一个可见范围内的授权绑定，见 §7.1 的 `acl_user_group`）：
+>
+> ```bash
+> H=(-H "X-MCP-Token: $MCP_GATEWAY_TOKEN" -H "X-User-Id: user-1" -H "X-User-Scopes: kb:hr:read")
+> curl "${H[@]}" "http://127.0.0.1:8080/api/v1/admin/documents/page"
+> curl -X POST "${H[@]}" -H 'Content-Type: application/json' \
+>   -d '{"title":"会议纪要","content":"# 纪要\n正文","bizDomain":"hr"}' \
+>   "http://127.0.0.1:8080/api/v1/documents/text"
+> ```
+>
+> 入库是异步的：返回 202 后经 RocketMQ 事务消息 → 消费端解析切分 → 落库，
+> 文档状态由 `PENDING` 变为 `ACTIVE`（实测约 5 秒）。
 
 ### Elasticsearch（含 IK 中文分词）
 
