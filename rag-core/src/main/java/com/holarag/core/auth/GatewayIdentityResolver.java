@@ -89,6 +89,14 @@ public class GatewayIdentityResolver {
 
     /**
      * 从 scope 中解析业务域：{@code kb:{bizDomain}:{action}}。
+     *
+     * <p><b>业务域段为通配（{@code *}）时不收窄</b>：{@code kb:*:read} 表示
+     * 「全部业务域」，与网关数据面的 claim 通配语义一致
+     * （{@code scope_authz.scope_matches}：claim 段 {@code *} 匹配任意期望段）。
+     * 若把 {@code *} 当字面域处理，与授权组求交后得到空集——
+     * 用户拿着最宽的令牌反而什么都看不到。
+     *
+     * @return 需要收窄的业务域；空集表示不收窄（以授权映射为准）
      */
     private static Set<String> scopeDomains(Set<String> scopes) {
         Set<String> domains = new LinkedHashSet<>();
@@ -102,9 +110,14 @@ public class GatewayIdentityResolver {
                 continue;
             }
             String domain = remainder.substring(0, separator).trim();
-            if (!domain.isEmpty()) {
-                domains.add(domain);
+            if (domain.isEmpty()) {
+                continue;
             }
+            if ("*".equals(domain)) {
+                // 通配 = 全部业务域 → 不收窄（空集是「不收窄」的既有约定）
+                return Set.of();
+            }
+            domains.add(domain);
         }
         return domains;
     }

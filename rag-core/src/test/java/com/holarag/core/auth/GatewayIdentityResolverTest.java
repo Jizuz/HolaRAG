@@ -104,6 +104,22 @@ class GatewayIdentityResolverTest {
     }
 
     @Test
+    @DisplayName("scope 业务域段为通配时不收窄——与网关的 claim 通配语义一致")
+    void wildcardDomainScopeDoesNotNarrow() {
+        StubAclRepository acl = new StubAclRepository(Map.of(
+                "group-a", new GroupView("tenant-1", "hr", Set.of("tag-a")),
+                "group-b", new GroupView("tenant-1", "finance", Set.of("tag-b"))));
+        GatewayIdentityResolver resolver = new GatewayIdentityResolver(acl);
+
+        // kb:*:write 表示「全部业务域」，不是字面域 "*"——
+        // 若按字面处理，与授权组求交后为空集，用户反而什么都看不到
+        Visibility visibility = resolver.resolve(new GatewayIdentity("user-1",
+                Set.of("kb:*:write")));
+
+        assertThat(visibility.bizDomains()).containsExactlyInAnyOrder("hr", "finance");
+    }
+
+    @Test
     @DisplayName("scope 为空时不收窄——以授权映射为准")
     void emptyScopeDoesNotNarrow() {
         StubAclRepository acl = new StubAclRepository(Map.of(

@@ -797,6 +797,10 @@ public interface KeywordIndex {
 > **通配只放宽功能授权，不放宽数据权限**：即便持有 `kb:*:write`，
 > 目标文档的业务域仍须在调用方的可见范围内（由授权映射推导），两道闸门是「与」的关系。
 >
+> **通配的可见范围语义**：scope 的业务域段为 `*` 时表示「全部业务域」，
+> **不做收窄**（以授权映射为准）。若把 `*` 当字面域处理，与授权组求交后得到空集——
+> 用户拿着最宽的令牌反而什么都看不到（`GatewayIdentityResolver.scopeDomains`）。
+>
 > **网关侧配套**（DubheHub OpenSpec 变更 `add-agent-scope-grant`，已交付）：
 > 网关**本身一直会注入** `X-User-Scopes`（取自令牌的 `scopes` claim，OBO 委托模式下取用户令牌的），
 > 真正缺的是**签发侧**——`POST /internal/agent/token` 此前「要什么给什么」，
@@ -838,6 +842,7 @@ public interface KeywordIndex {
 | 标题 | `doc_info.title`（`V7` 迁移） | 上传时由文件名去扩展名推导；列表支持标题关键字筛选（`LIKE`，关键字里的 `%` / `_` 按字面转义） |
 | 编排 | `DocumentAdminService` | 可见范围收窄 → 授权判定 → 权威源变更 → 事务消息投递 |
 | 写授权 | `AdminScopeChecker` | 精确到业务域：`kb:{业务域}:write`（通配语义见本节开头） |
+| 可见范围收窄 | `GatewayIdentityResolver` | scope 只能收窄；业务域段为 `*` 视为「全部业务域」不收窄（与网关 claim 通配语义一致） |
 | 文档与事务日志 | `DocumentMetadataRepository` | 文档状态变更、分片失效、`tx_log` 写入在**同一事务**；版本乐观校验防并发覆盖 |
 | 事务消息 | `TxMessageProducer` | 本地事务抛异常时**回滚**半消息——否则它会一直挂在 Broker 上被反复回查直至丢弃 |
 | 删除事件 | `DocumentChangeHandler` | 按操作类型分流：DELETE → 投递分片删除事件清理索引；UPSERT → 走解析入库；已删除文档的写入事件丢弃 |
@@ -1110,7 +1115,8 @@ MCP 工具方法（@McpTool）
    `kb:{业务域}:write`（读取不要求，读取范围由授权映射推导）——
    写操作改变权威源与索引，影响面超出「能不能看到」。
    scope 语法与网关同构（`{domain}:{resource_id}:{action}`，claim 侧任一段可为 `*` 通配）；
-   **通配只放宽功能授权，不放宽数据权限**（业务域仍须在可见范围内）。
+   **通配只放宽功能授权，不放宽数据权限**（业务域仍须在可见范围内）；
+   scope 的业务域段为 `*` 时**不收窄**可见范围（否则通配令牌会让可见域变成空集）。
    网关侧的配套（签发侧 scope 授权白名单）见 DubheHub OpenSpec 变更 `add-agent-scope-grant`。
 
 **与既有实现的对齐点**：
