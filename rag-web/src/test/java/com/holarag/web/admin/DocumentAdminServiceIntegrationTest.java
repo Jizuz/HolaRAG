@@ -11,6 +11,9 @@ import com.holarag.core.auth.GatewayIdentity;
 import com.holarag.core.auth.GatewayIdentityResolver;
 import com.holarag.core.auth.UserGroupBinding;
 import com.holarag.core.ingest.DocumentMetadataRepository;
+import com.holarag.web.audit.AdminAuditEvent;
+import com.holarag.web.audit.AdminAuditRecord;
+import com.holarag.web.audit.AdminAuditService;
 import com.holarag.core.ingest.DocumentOperationConflictException;
 import com.holarag.mq.tx.TxBrokerGateway;
 import com.holarag.mq.tx.TxMessagePayload;
@@ -67,6 +70,8 @@ class DocumentAdminServiceIntegrationTest {
 
     private String tenant;
     private DocumentAdminService service;
+    /** 审计记录收集器。 */
+    private final List<AdminAuditRecord> auditRecords = new ArrayList<>();
 
     @BeforeAll
     static void setUpDatabase() {
@@ -89,7 +94,8 @@ class DocumentAdminServiceIntegrationTest {
         DocumentMetadataRepository metadataRepository = new DocumentMetadataRepository(jdbc);
         TxMessageProducer producer = new TxMessageProducer(broker, "test-topic", new ObjectMapper());
         service = new DocumentAdminService(identityResolver, adminRepository,
-                metadataRepository, producer, new AdminScopeChecker());
+                metadataRepository, producer, new AdminScopeChecker(),
+                new AdminAuditService(auditRecords::add));
     }
 
     @AfterEach
@@ -256,6 +262,88 @@ class DocumentAdminServiceIntegrationTest {
         assertThat(versionOf(docId)).isEqualTo(2L);
         assertThat(broker.messages).hasSize(1);
         assertThat(broker.messages.get(0).operation()).isEqualTo("UPSERT");
+    }
+
+    // ---------------- 管理操作审计 ----------------
+
+    @Test
+    @DisplayName("编辑文档留痕：操作者/文档/操作类型/结果")
+    void editIsAudited() {
+        String docId = insertDoc("原标题", "hr", "ACTIVE");
+
+        service.update(identity(Set.of("kb:hr:write")), docId, new AdminDocumentUpdateCommand(
+                "新标题", "hr", null, List.of("tag-a"), List.of("group-a")));
+
+        assertThat(auditRecords).hasSize(1);
+        AdminAuditRecord record = auditRecords.get(0);
+        assertThat(record.userId()).isEqualTo("user-1");
+        assertThat(record.docId()).isEqualTo(docId);
+        assertThat(record.operation()).isEqualTo(AdminAuditEvent.OP_EDIT);
+        assertThat(record.outcome()).isEqualTo(AdminAuditEvent.OUTCOME_OK);
+        assertThat(record.bizDomain()).isEqualTo("hr");
+    }
+
+    @Test
+    @DisplayName("软删留痕")
+    void deleteIsAudited() {
+        String docId = insertDoc("原标题", "hr", "ACTIVE");
+
+        service.delete(identity(Set.of("kb:hr:write")), docId);
+
+        assertThat(auditRecords).hasSize(1);
+        assertThat(auditRecords.get(0).operation()).isEqualTo(AdminAuditEvent.OP_DELETE);
+        assertThat(auditRecords.get(0).outcome()).isEqualTo(AdminAuditEvent.OUTCOME_OK);
+    }
+
+    @Test
+    @DisplayName("恢复留痕")
+    void restoreIsAudited() {
+        String docId = insertDoc("原标题", "hr", "DELETED");
+
+        service.restore(identity(Set.of("kb:hr:write")), docId);
+
+        assertThat(auditRecords).hasSize(1);
+        assertThat(auditRecords.get(0).operation()).isEqualTo(AdminAuditEvent.OP_RESTORE);
+        assertThat(auditRecords.get(0).outcome()).isEqualTo(AdminAuditEvent.OUTCOME_OK);
+    }
+
+    @Test
+    @DisplayName("重建索引留痕")
+    void reindexIsAudited() {
+        String docId = insertDoc("原标题", "hr", "ACTIVE");
+
+        service.reindex(identity(Set.of("kb:hr:write")), docId);
+
+        assertThat(auditRecords).hasSize(1);
+        assertThat(auditRecords.get(0).operation()).isEqualTo(AdminAuditEvent.OP_REINDEX);
+        assertThat(auditRecords.get(0).outcome()).isEqualTo(AdminAuditEvent.OUTCOME_OK);
+    }
+
+    @Test
+    @DisplayName("缺写授权被拒也留痕，结果为 DENIED")
+    void deniedOperationIsAudited() {
+        String docId = insertDoc("原标题", "hr", "ACTIVE");
+
+        assertThatThrownBy(() -> service.delete(identity(Set.of("kb:hr:read")), docId))
+                .isInstanceOf(AccessDeniedException.class);
+
+        assertThat(auditRecords).hasSize(1);
+        assertThat(auditRecords.get(0).operation()).isEqualTo(AdminAuditEvent.OP_DELETE);
+        assertThat(auditRecords.get(0).outcome()).isEqualTo(AdminAuditEvent.OUTCOME_DENIED);
+        assertThat(auditRecords.get(0).userId()).isEqualTo("user-1");
+    }
+
+    @Test
+    @DisplayName("状态冲突被拒也留痕")
+    void conflictedOperationIsAudited() {
+        String docId = insertDoc("原标题", "hr", "ACTIVE");
+
+        assertThatThrownBy(() -> service.restore(identity(Set.of("kb:hr:write")), docId))
+                .isInstanceOf(DocumentOperationConflictException.class);
+
+        assertThat(auditRecords).hasSize(1);
+        assertThat(auditRecords.get(0).operation()).isEqualTo(AdminAuditEvent.OP_RESTORE);
+        assertThat(auditRecords.get(0).outcome()).isEqualTo(AdminAuditEvent.OUTCOME_DENIED);
     }
 
     private GatewayIdentity identity(Set<String> scopes) {

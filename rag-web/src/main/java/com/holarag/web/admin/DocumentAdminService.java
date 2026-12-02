@@ -10,9 +10,12 @@ import com.holarag.core.auth.AccessDeniedException;
 import com.holarag.core.auth.GatewayIdentity;
 import com.holarag.core.auth.GatewayIdentityResolver;
 import com.holarag.core.auth.Visibility;
+import com.holarag.core.ingest.DocumentOperationConflictException;
 import com.holarag.core.ingest.DocumentMetadataRepository;
 import com.holarag.mq.tx.TxMessagePayload;
 import com.holarag.mq.tx.TxMessageProducer;
+import com.holarag.web.audit.AdminAuditEvent;
+import com.holarag.web.audit.AdminAuditService;
 
 import java.util.List;
 import java.util.Set;
@@ -53,17 +56,20 @@ public class DocumentAdminService implements DocumentAdminOperation {
     private final DocumentMetadataRepository metadataRepository;
     private final TxMessageProducer producer;
     private final AdminScopeChecker scopeChecker;
+    private final AdminAuditService auditService;
 
     public DocumentAdminService(GatewayIdentityResolver identityResolver,
                                 AdminDocumentRepository adminRepository,
                                 DocumentMetadataRepository metadataRepository,
                                 TxMessageProducer producer,
-                                AdminScopeChecker scopeChecker) {
+                                AdminScopeChecker scopeChecker,
+                                AdminAuditService auditService) {
         this.identityResolver = identityResolver;
         this.adminRepository = adminRepository;
         this.metadataRepository = metadataRepository;
         this.producer = producer;
         this.scopeChecker = scopeChecker;
+        this.auditService = auditService;
     }
 
     /**
@@ -118,8 +124,12 @@ public class DocumentAdminService implements DocumentAdminOperation {
     public AdminActionResult update(GatewayIdentity identity,
                                     String docId,
                                     AdminDocumentUpdateCommand command) {
+        AuditContext context = new AuditContext();
+        return audited(identity, docId, AdminAuditEvent.OP_EDIT, context, () -> {
         Visibility visibility = resolveVisibility(identity);
+        context.tenantId = visibility.tenantId();
         AdminDocument document = loadVisible(docId, visibility);
+        context.bizDomain = document.bizDomain();
         requireWrite(identity, document.bizDomain());
 
         String targetDomain = command.bizDomain() == null
@@ -145,6 +155,7 @@ public class DocumentAdminService implements DocumentAdminOperation {
                         expectedVersion, title, targetDomain, ownerDept, permissionTags, aclGroups));
         log.info("[AdminService] 文档元数据已更新 docId={} version={}", docId, newVersion);
         return new AdminActionResult(docId, STATUS_PENDING, newVersion);
+        });
     }
 
     /**
@@ -156,8 +167,12 @@ public class DocumentAdminService implements DocumentAdminOperation {
      */
     @Override
     public AdminActionResult delete(GatewayIdentity identity, String docId) {
+        AuditContext context = new AuditContext();
+        return audited(identity, docId, AdminAuditEvent.OP_DELETE, context, () -> {
         Visibility visibility = resolveVisibility(identity);
+        context.tenantId = visibility.tenantId();
         AdminDocument document = loadVisible(docId, visibility);
+        context.bizDomain = document.bizDomain();
         requireWrite(identity, document.bizDomain());
 
         long expectedVersion = document.version();
@@ -167,6 +182,7 @@ public class DocumentAdminService implements DocumentAdminOperation {
                         txId, docId, visibility.tenantId(), expectedVersion));
         log.info("[AdminService] 文档已软删 docId={} version={}", docId, newVersion);
         return new AdminActionResult(docId, STATUS_DELETED, newVersion);
+        });
     }
 
     /**
@@ -178,8 +194,12 @@ public class DocumentAdminService implements DocumentAdminOperation {
      */
     @Override
     public AdminActionResult restore(GatewayIdentity identity, String docId) {
+        AuditContext context = new AuditContext();
+        return audited(identity, docId, AdminAuditEvent.OP_RESTORE, context, () -> {
         Visibility visibility = resolveVisibility(identity);
+        context.tenantId = visibility.tenantId();
         AdminDocument document = loadVisible(docId, visibility);
+        context.bizDomain = document.bizDomain();
         requireWrite(identity, document.bizDomain());
 
         long expectedVersion = document.version();
@@ -189,6 +209,7 @@ public class DocumentAdminService implements DocumentAdminOperation {
                         txId, docId, visibility.tenantId(), expectedVersion));
         log.info("[AdminService] 文档已恢复 docId={} version={}", docId, newVersion);
         return new AdminActionResult(docId, STATUS_PENDING, newVersion);
+        });
     }
 
     /**
@@ -200,8 +221,12 @@ public class DocumentAdminService implements DocumentAdminOperation {
      */
     @Override
     public AdminActionResult reindex(GatewayIdentity identity, String docId) {
+        AuditContext context = new AuditContext();
+        return audited(identity, docId, AdminAuditEvent.OP_REINDEX, context, () -> {
         Visibility visibility = resolveVisibility(identity);
+        context.tenantId = visibility.tenantId();
         AdminDocument document = loadVisible(docId, visibility);
+        context.bizDomain = document.bizDomain();
         requireWrite(identity, document.bizDomain());
 
         long expectedVersion = document.version();
@@ -211,6 +236,52 @@ public class DocumentAdminService implements DocumentAdminOperation {
                         txId, docId, visibility.tenantId(), expectedVersion));
         log.info("[AdminService] 文档重建索引已受理 docId={} version={}", docId, newVersion);
         return new AdminActionResult(docId, STATUS_PENDING, newVersion);
+        });
+    }
+
+    /**
+     * 包一层审计：成功、被拒、内部失败都留痕。
+     *
+     * <p><b>被拒也要记</b>：只记成功会让人以为「没人尝试越权」；
+     * 而越权尝试恰恰是最该被看见的一类记录。
+     *
+     * <p>审计是旁路：写审计失败只记日志，不影响操作结果（{@code AdminAuditService} 内部兜底）。
+     */
+    private AdminActionResult audited(GatewayIdentity identity,
+                                      String docId,
+                                      String operation,
+                                      AuditContext context,
+                                      java.util.function.Supplier<AdminActionResult> action) {
+        try {
+            AdminActionResult result = action.get();
+            auditService.record(identity, new AdminAuditEvent(
+                    context.tenantId, context.bizDomain, docId, operation,
+                    AdminAuditEvent.OUTCOME_OK, java.util.Map.of("version", result.version())));
+            return result;
+        } catch (AccessDeniedException | DocumentOperationConflictException e) {
+            auditService.record(identity, new AdminAuditEvent(
+                    context.tenantId, context.bizDomain, docId, operation,
+                    AdminAuditEvent.OUTCOME_DENIED,
+                    java.util.Map.of("reason", String.valueOf(e.getMessage()))));
+            throw e;
+        } catch (RuntimeException e) {
+            auditService.record(identity, new AdminAuditEvent(
+                    context.tenantId, context.bizDomain, docId, operation,
+                    AdminAuditEvent.OUTCOME_FAILED,
+                    java.util.Map.of("reason", String.valueOf(e.getMessage()))));
+            throw e;
+        }
+    }
+
+    /**
+     * 审计上下文：操作过程中逐步补齐的租户与业务域。
+     *
+     * <p>越权发生在解析可见范围之前时，租户可能仍未知——记空串而非丢弃，
+     * 因为「有人试图越权」本身就是需要被看见的事实。
+     */
+    private static final class AuditContext {
+        private String tenantId = "";
+        private String bizDomain;
     }
 
     /**

@@ -8,6 +8,9 @@ import com.holarag.mq.tx.TxMessageProducer;
 import com.holarag.web.admin.DocumentAdminController;
 import com.holarag.web.admin.DocumentAdminOperation;
 import com.holarag.web.admin.DocumentAdminService;
+import com.holarag.web.audit.AdminAuditRepository;
+import com.holarag.web.audit.AdminAuditService;
+import com.holarag.web.audit.JdbcAdminAuditRepository;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -43,6 +46,22 @@ public class AdminConfig {
     }
 
     /**
+     * 管理操作审计写入（谁 / 何时 / 对哪个文档 / 做了什么 / 结果如何）。
+     */
+    @Bean
+    public AdminAuditRepository adminAuditRepository(JdbcTemplate jdbcTemplate) {
+        return new JdbcAdminAuditRepository(jdbcTemplate);
+    }
+
+    /**
+     * 管理操作审计服务（旁路：写失败不影响管理操作本身）。
+     */
+    @Bean
+    public AdminAuditService adminAuditService(AdminAuditRepository repository) {
+        return new AdminAuditService(repository);
+    }
+
+    /**
      * 管理面编排。
      */
     @Bean
@@ -50,9 +69,10 @@ public class AdminConfig {
                                                          AdminDocumentRepository adminRepository,
                                                          DocumentMetadataRepository metadataRepository,
                                                          TxMessageProducer producer,
-                                                         AdminScopeChecker scopeChecker) {
+                                                         AdminScopeChecker scopeChecker,
+                                                         AdminAuditService auditService) {
         return new DocumentAdminService(identityResolver, adminRepository, metadataRepository,
-                producer, scopeChecker);
+                producer, scopeChecker, auditService);
     }
 
     /**

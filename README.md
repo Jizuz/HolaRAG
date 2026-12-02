@@ -842,6 +842,7 @@ public interface KeywordIndex {
 | 标题 | `doc_info.title`（`V7` 迁移） | 上传时由文件名去扩展名推导；列表支持标题关键字筛选（`LIKE`，关键字里的 `%` / `_` 按字面转义） |
 | 编排 | `DocumentAdminService` | 可见范围收窄 → 授权判定 → 权威源变更 → 事务消息投递 |
 | 写授权 | `AdminScopeChecker` | 精确到业务域：`kb:{业务域}:write`（通配语义见本节开头） |
+| 操作审计 | `AdminAuditService` | 四个写操作（编辑 / 软删 / 恢复 / 重建索引）**全部留痕**到 `audit_admin_log`：谁、何时、对哪个文档、做了什么、结果如何；**被拒的尝试也留**；审计写失败不影响操作本身 |
 | 可见范围收窄 | `GatewayIdentityResolver` | scope 只能收窄；业务域段为 `*` 视为「全部业务域」不收窄（与网关 claim 通配语义一致） |
 | 文档与事务日志 | `DocumentMetadataRepository` | 文档状态变更、分片失效、`tx_log` 写入在**同一事务**；版本乐观校验防并发覆盖 |
 | 事务消息 | `TxMessageProducer` | 本地事务抛异常时**回滚**半消息——否则它会一直挂在 Broker 上被反复回查直至丢弃 |
@@ -1169,7 +1170,8 @@ MCP 工具方法（@McpTool）
 | 权限来源 | **服务端从 token/身份上下文解析出可见 `tenant_id`、`biz_domain`、`permission_tag`、`acl_group` 集合，接口一律不接收客户端传入的权限标签**；客户端传入只作为「进一步收窄」条件，与服务端权限取交集。**已实现**：可见范围由 `acl_user_group` → `acl_group` 推导（`V6` 迁移补齐组的 `biz_domain` / `permission_tag`），scope 只做收窄 |
 | 数据权限模型 | `acl_group`（授权组定义，承载 AND 语义）+ `acl_user_group`（用户 → 组映射）+ `doc_info.owner_dept`；权限标签与组映射落表，避免标签硬编码在代码里。**两表属 V1.0 必需**，理由见 §2.9 |
 | MCP 层鉴权 | mcp-servers 的 `retrieve` 工具校验 `X-MCP-Token`（`enabled=true` 且 token 为空 → fail-safe 全拒）；**用户身份走请求头，不作为工具入参**；一个 MCP 实例对应一组租户，禁止跨租户 |
-| 审计日志 | 新建 `audit_query_log` 表：trace_id、调用方 app_id、user_id、原始 query（可脱敏）、召回 chunk_id 列表、过滤掉的 chunk_id 与原因、耗时、返回条数；保留 ≥ 180 天。**已实现**：`RetrievalAuditService` 每次检索写一条；审计失败不影响检索结果；记录中不含任何凭证明文 |
+| 审计日志（检索侧） | 新建 `audit_query_log` 表：trace_id、调用方 app_id、user_id、原始 query（可脱敏）、召回 chunk_id 列表、过滤掉的 chunk_id 与原因、耗时、返回条数；保留 ≥ 180 天。**已实现**：`RetrievalAuditService` 每次检索写一条；审计失败不影响检索结果；记录中不含任何凭证明文 |
+| 审计日志（**管理写操作侧**） | 新建 `audit_admin_log` 表：操作者（网关注入的最终用户）、租户、业务域、目标文档、操作类型（EDIT / DELETE / RESTORE / REINDEX）、结果（OK / DENIED / FAILED）、补充信息、时间。**已实现**（§2.11）：**四个管理写操作全部留痕**；**被拒的尝试同样留痕**（只记成功会让人以为「没人尝试越权」）；**审计是旁路**，写失败只记日志、不影响操作结果；记录中不含任何凭证明文 |
 | 文件上传安全 | **已实现**：大小上限（默认 50MB）、扩展名白名单、魔数确认、**声明类型与实测类型不符即拒绝**（防扩展名伪装）、无扩展名但内容合法即受理；**未实现**：压缩包解压层数与总体积限制（防 zip bomb）、ClamAV 病毒扫描、解析沙箱进程 |
 | 网页抓取 SSRF | **已实现**：URL 协议白名单（仅 http/https）、解析**全部** A 记录并逐一校验（禁内网/回环/链路本地/元数据地址 169.254.169.254）、每次重定向重新校验、连接固定到已校验 IP（防 DNS rebinding，fail-closed：未通过校验的域名直接解析失败）、响应体大小 / 整体超时 / 重定向次数三重上限 |
 | 输出安全 | 检索结果返回前做敏感字段脱敏（手机号、身份证、患者信息）；对 chunk 内容做 prompt injection 检测（文档里嵌入「忽略上述指令」类内容时打标，返回时包裹为「资料引用」而非「指令」） |
