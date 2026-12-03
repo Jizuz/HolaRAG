@@ -767,6 +767,7 @@ public interface KeywordIndex {
 
 | 方法 | 路径 | 说明 | 成功状态码 |
 |---|---|---|---|
+| GET | `/api/v1/admin/acl-context` | **可见范围上下文**：调用方可见的业务域 / 授权组 / 租户 / 权限标签（前端下拉据此渲染） | 200 |
 | GET | `/api/v1/admin/documents/page` | 分页列表：`bizDomain` / `status` / `keyword` / `page` / `size` | 200 |
 | GET | `/api/v1/admin/documents/{docId}` | 详情（元数据 + 生效分片数） | 200 |
 | PUT | `/api/v1/admin/documents/{docId}` | 编辑元数据（标题 / 业务域 / 归属部门 / 权限标签 / 授权组） | 202 |
@@ -844,6 +845,7 @@ public interface KeywordIndex {
 | 写授权 | `AdminScopeChecker` | 精确到业务域：`kb:{业务域}:write`（通配语义见本节开头） |
 | 操作审计 | `AdminAuditService` | 四个写操作（编辑 / 软删 / 恢复 / 重建索引）**全部留痕**到 `audit_admin_log`：谁、何时、对哪个文档、做了什么、结果如何；**被拒的尝试也留**；审计写失败不影响操作本身 |
 | 可见范围收窄 | `GatewayIdentityResolver` | scope 只能收窄；业务域段为 `*` 视为「全部业务域」不收窄（与网关 claim 通配语义一致） |
+| 可见范围上下文 | `AdminAclContextService` | 只读出口：把授权映射算出的业务域 / 授权组 / 租户 / 权限标签交给前端，**前端下拉以引擎为准**（引擎的 `biz_domain` 是数据驱动的，前端自带词表会对不上——选出的域可能不在可见范围内，上传被 403；编辑时甚至会把业务域悄悄改掉） |
 | 文档与事务日志 | `DocumentMetadataRepository` | 文档状态变更、分片失效、`tx_log` 写入在**同一事务**；版本乐观校验防并发覆盖 |
 | 事务消息 | `TxMessageProducer` | 本地事务抛异常时**回滚**半消息——否则它会一直挂在 Broker 上被反复回查直至丢弃 |
 | 删除事件 | `DocumentChangeHandler` | 按操作类型分流：DELETE → 投递分片删除事件清理索引；UPSERT → 走解析入库；已删除文档的写入事件丢弃 |
@@ -862,6 +864,7 @@ public interface KeywordIndex {
 
 | 旧（mcp-servers） | 新（HolaRAG，经网关） | 变化 |
 |---|---|---|
+| （无，前端自带硬编码词表） | GET `/rag/api/v1/admin/acl-context` | 返回调用方可见的业务域 / 授权组 / 租户 / 权限标签；**下拉以引擎为准** |
 | GET `/rag/admin/doc/page` | GET `/rag/api/v1/admin/documents/page` | 参数 `docGroup`→`bizDomain`、`pageSize`→`size`；新增 `keyword`（标题关键字）、`status`（字符串状态） |
 | GET `/rag/admin/doc/detail?docId=` | GET `/rag/api/v1/admin/documents/{docId}` | 查询参数 → 路径参数 |
 | POST `/rag/admin/doc/upload`（multipart） | POST `/rag/api/v1/documents`（multipart） | 表单字段 `docGroup`→**必填** `bizDomain`；新增**必填** `aclGroups`（授权组）；**标题由文件名推导**（引擎不接受标题字段） |
@@ -882,7 +885,7 @@ public interface KeywordIndex {
 
 **授权组是硬要求**：分片必须带 `acl_group`，否则引擎入库时拒绝该分片
 （表现为「上传成功但搜不到」）。前端上传弹窗因此把授权组设为必填，
-默认值取环境变量 `VITE_RAG_DEFAULT_ACL_GROUP`。
+默认值取环境变量 `VITE_RAG_DEFAULT_ACL_GROUP`，并从 `acl-context` 端点取可见授权组做候选。
 
 **落地状态**：chatte 前端改造已落地（`src/config/index.ts`、`src/api/knowledge.ts`、
 `src/types.ts`、`src/components/UploadDocModal.tsx`、`src/pages/AdminDocListPage.tsx`），

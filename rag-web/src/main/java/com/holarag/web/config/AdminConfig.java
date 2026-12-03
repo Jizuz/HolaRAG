@@ -5,6 +5,9 @@ import com.holarag.core.admin.AdminScopeChecker;
 import com.holarag.core.auth.GatewayIdentityResolver;
 import com.holarag.core.ingest.DocumentMetadataRepository;
 import com.holarag.mq.tx.TxMessageProducer;
+import com.holarag.web.admin.AdminAclContextController;
+import com.holarag.web.admin.AdminAclContextOperation;
+import com.holarag.web.admin.AdminAclContextService;
 import com.holarag.web.admin.DocumentAdminController;
 import com.holarag.web.admin.DocumentAdminOperation;
 import com.holarag.web.admin.DocumentAdminService;
@@ -62,6 +65,14 @@ public class AdminConfig {
     }
 
     /**
+     * 管理面可见范围上下文（业务域 / 授权组 / 租户 / 权限标签）。
+     */
+    @Bean
+    public AdminAclContextOperation adminAclContextOperation(GatewayIdentityResolver identityResolver) {
+        return new AdminAclContextService(identityResolver);
+    }
+
+    /**
      * 管理面编排。
      */
     @Bean
@@ -81,5 +92,13 @@ public class AdminConfig {
     @Bean
     public DocumentAdminController documentAdminController(DocumentAdminOperation operation) {
         return new DocumentAdminController(operation);
+    }
+
+    /**
+     * 管理面可见范围上下文接口。
+     */
+    @Bean
+    public AdminAclContextController adminAclContextController(AdminAclContextOperation operation) {
+        return new AdminAclContextController(operation);
     }
 }
