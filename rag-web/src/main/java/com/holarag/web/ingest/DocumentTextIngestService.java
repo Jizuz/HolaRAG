@@ -43,7 +43,7 @@ public class DocumentTextIngestService implements DocumentTextIngestOperation {
     @Override
     public DocumentUploadResult ingest(GatewayIdentity identity, DocumentTextCommand command) {
         // ① 写入许可：可见范围 + 租户配额（**先鉴权，后校验内容**）
-        IngestPermit permit = ingestWriter.permit(identity, command.bizDomain());
+        IngestPermit permit = ingestWriter.permit(identity, command.bizDomain(), command.aclGroups());
 
         String title = command.title() == null ? "" : command.title().trim();
         if (title.isEmpty()) {

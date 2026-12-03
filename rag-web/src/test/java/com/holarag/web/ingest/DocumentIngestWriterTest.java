@@ -89,6 +89,7 @@ class DocumentIngestWriterTest {
         DocumentObjectStore objectStore = new LocalFileDocumentObjectStore(objectRoot);
         writer = new DocumentIngestWriter(
                 new GatewayIdentityResolver(new StubAclRepository()),
+                new StubAclRepository(),
                 objectStore,
                 new DocumentMetadataRepository(jdbc),
                 new TxMessageProducer(broker, "hola_rag_doc_change",
@@ -111,7 +112,7 @@ class DocumentIngestWriterTest {
     @Test
     @DisplayName("许可阶段：业务域越权即拒绝，且不写任何数据")
     void permitRejectsInvisibleBizDomain() {
-        assertThatThrownBy(() -> writer.permit(identity(), "secret"))
+        assertThatThrownBy(() -> writer.permit(identity(), "secret", List.of("group-a")))
                 .isInstanceOf(AccessDeniedException.class);
 
         assertThat(docInfoCount()).isEqualTo(docInfoBaseline);
@@ -121,14 +122,41 @@ class DocumentIngestWriterTest {
     @Test
     @DisplayName("许可阶段：缺少身份即拒绝")
     void permitRejectsMissingIdentity() {
-        assertThatThrownBy(() -> writer.permit(null, "hr"))
+        assertThatThrownBy(() -> writer.permit(null, "hr", List.of()))
                 .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    @DisplayName("许可阶段：指定他人授权组即拒绝，且不写任何数据")
+    void permitRejectsForeignAclGroup() {
+        assertThatThrownBy(() -> writer.permit(identity(), "hr", List.of("group-foreign")))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessageContaining("授权组");
+
+        assertThat(docInfoCount()).isEqualTo(docInfoBaseline);
+        assertThat(txLogCount()).isEqualTo(txLogBaseline);
+    }
+
+    @Test
+    @DisplayName("落库阶段：未指定权限标签时按授权组的标签写入（否则分片对所有人不可见）")
+    void storeDerivesPermissionTagsFromAclGroup() throws IOException {
+        IngestPermit permit = writer.permit(identity(), "hr", List.of("group-a"));
+
+        DocumentUploadResult result = writer.store(permit,
+                new ByteArrayInputStream("正文".getBytes(StandardCharsets.UTF_8)),
+                6, "manual.md", "markdown", null, "dept-1",
+                List.of(), List.of("group-a"));
+        createdDocIds.add(result.docId());
+
+        String tags = jdbc.queryForObject(
+                "SELECT permission_tag FROM doc_info WHERE doc_id = ?", String.class, result.docId());
+        assertThat(tags).contains("tag-a");
     }
 
     @Test
     @DisplayName("落库阶段：文档与事务日志同事务落库，对象存储落盘")
     void storePersistsMetadataTxLogAndObject() throws IOException {
-        IngestPermit permit = writer.permit(identity(), "hr");
+        IngestPermit permit = writer.permit(identity(), "hr", List.of("group-a"));
 
         DocumentUploadResult result = writer.store(permit,
                 new ByteArrayInputStream("正文".getBytes(StandardCharsets.UTF_8)),
@@ -160,7 +188,7 @@ class DocumentIngestWriterTest {
     @Test
     @DisplayName("落库阶段：写入的业务域取自许可，不接受调用方另传")
     void storeUsesBizDomainFromPermit() {
-        IngestPermit permit = writer.permit(identity(), "hr");
+        IngestPermit permit = writer.permit(identity(), "hr", List.of("group-a"));
 
         DocumentUploadResult result = writer.store(permit,
                 new ByteArrayInputStream("正文".getBytes(StandardCharsets.UTF_8)),
@@ -176,7 +204,7 @@ class DocumentIngestWriterTest {
     @Test
     @DisplayName("落库阶段：标题为空时按文件名推导")
     void storeDerivesTitleWhenAbsent() {
-        IngestPermit permit = writer.permit(identity(), "hr");
+        IngestPermit permit = writer.permit(identity(), "hr", List.of("group-a"));
 
         DocumentUploadResult result = writer.store(permit,
                 new ByteArrayInputStream("正文".getBytes(StandardCharsets.UTF_8)),
@@ -194,6 +222,7 @@ class DocumentIngestWriterTest {
     void storeCleansUpObjectWhenPersistenceFails() throws IOException {
         DocumentIngestWriter failing = new DocumentIngestWriter(
                 new GatewayIdentityResolver(new StubAclRepository()),
+                new StubAclRepository(),
                 new LocalFileDocumentObjectStore(objectRoot),
                 new DocumentMetadataRepository(jdbc) {
                     @Override
@@ -208,7 +237,7 @@ class DocumentIngestWriterTest {
                 new TxMessageProducer(broker, "hola_rag_doc_change",
                         new com.fasterxml.jackson.databind.ObjectMapper()),
                 null);
-        IngestPermit permit = failing.permit(identity(), "hr");
+        IngestPermit permit = failing.permit(identity(), "hr", List.of("group-a"));
 
         assertThatThrownBy(() -> failing.store(permit,
                 new ByteArrayInputStream("正文".getBytes(StandardCharsets.UTF_8)),

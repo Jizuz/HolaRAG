@@ -167,6 +167,7 @@ class DocumentTextIngestServiceTest {
     private DocumentIngestWriter writer() {
         return new DocumentIngestWriter(
                 new GatewayIdentityResolver(new StubAclRepository()),
+                new StubAclRepository(),
                 new LocalFileDocumentObjectStore(objectRoot),
                 new DocumentMetadataRepository(jdbc),
                 new TxMessageProducer(new NoopBrokerGateway(), "hola_rag_doc_change",

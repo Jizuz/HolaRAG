@@ -104,7 +104,8 @@ public class RetrieveController {
         long latencyMs = (System.nanoTime() - startNanos) / 1_000_000;
 
         if (properties.isAuditEnabled()) {
-            auditService.record(identity, appId, request.query(), outcome, latencyMs);
+            auditService.record(identity, appId, request.query(), outcome, latencyMs,
+                    visibility.tenantId());
         }
 
         return ResponseEntity.ok(new RetrieveResponse(outcome.chunks(),

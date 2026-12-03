@@ -58,6 +58,7 @@ class DocumentIngestConfigTest {
                     new StubBrokerGateway(), "hola_rag_doc_change", new ObjectMapper()))
             .withBean(GatewayIdentityResolver.class,
                     () -> new GatewayIdentityResolver(new StubAclRepository()))
+            .withBean(com.holarag.core.auth.AclRepository.class, StubAclRepository::new)
             .withBean(ChunkIndexEventPublisher.class, () -> new StubIndexPublisher())
             .withBean(MqProperties.class, MqProperties::new)
             .withBean(MessageSender.class, () -> new MessageSender() {

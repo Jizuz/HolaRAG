@@ -43,14 +43,16 @@ public class RetrievalAuditService {
      * @param query     查询词
      * @param outcome   检索结果
      * @param latencyMs 耗时（毫秒）
+     * @param tenantId  租户（由授权映射推导；审计表该列非空，必须给值）
      */
     public void record(GatewayIdentity identity,
                        String appId,
                        String query,
                        RetrievalOutcome outcome,
-                       long latencyMs) {
+                       long latencyMs,
+                       String tenantId) {
         try {
-            auditRepository.save(build(identity, appId, query, outcome, latencyMs));
+            auditRepository.save(build(identity, appId, query, outcome, latencyMs, tenantId));
         } catch (RuntimeException e) {
             // 审计是旁路：失败只记日志，不影响检索结果
             log.warn("[Audit] 检索审计写入失败，不影响检索结果: {}", e.getMessage());
@@ -61,7 +63,8 @@ public class RetrievalAuditService {
                               String appId,
                               String query,
                               RetrievalOutcome outcome,
-                              long latencyMs) {
+                              long latencyMs,
+                              String tenantId) {
         List<AuditRecord.RejectedEntry> filtered = new ArrayList<>();
         for (var rejected : outcome.rejected()) {
             filtered.add(new AuditRecord.RejectedEntry(rejected.chunkId(), rejected.reason()));
@@ -73,7 +76,7 @@ public class RetrievalAuditService {
                 UUID.randomUUID().toString(),
                 appId == null || appId.isBlank() ? "unknown" : appId,
                 identity == null ? null : identity.userId(),
-                null,
+                tenantId == null || tenantId.isBlank() ? "unknown" : tenantId,
                 truncate(query),
                 hash(query),
                 outcome.vectorCandidates(),

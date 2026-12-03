@@ -129,6 +129,7 @@ class UploadToIndexEndToEndIntegrationTest {
                         List.of("pdf", "markdown", "text", "csv", "word", "excel", "html")),
                 new DocumentIngestWriter(
                         new GatewayIdentityResolver(new StubAclRepository()),
+                        new StubAclRepository(),
                         objectStore,
                         metadataRepository,
                         new TxMessageProducer(new StubBrokerGateway(), "hola_rag_doc_change", objectMapper),
@@ -214,7 +215,7 @@ class UploadToIndexEndToEndIntegrationTest {
         MockMultipartFile file = new MockMultipartFile("file", "doc.md",
                 "text/markdown", content.getBytes(StandardCharsets.UTF_8));
         return new DocumentUploadCommand(file, "hr", "dept-1",
-                List.of("tag-a"), List.of("group-a"));
+                List.of("tag-a"), List.of("group-hr"));
     }
 
     /**

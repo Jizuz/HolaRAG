@@ -6,12 +6,16 @@ import co.elastic.clients.transport.rest_client.RestClientTransport;
 import com.holarag.core.keyword.ElasticsearchClientAdapter;
 import com.holarag.core.keyword.EsAnalyzerAvailability;
 import com.holarag.core.keyword.EsIndexDefinition;
+import com.holarag.core.keyword.ChunkIndexSource;
 import com.holarag.core.keyword.EsIndexManager;
+import com.holarag.core.keyword.JdbcChunkIndexSource;
+import com.holarag.core.keyword.KeywordIndexRebuilder;
 import org.apache.http.HttpHost;
 import org.elasticsearch.client.RestClient;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.IOException;
 
@@ -72,5 +76,22 @@ public class ElasticsearchConfig {
                                          EsProperties properties,
                                          EsIndexDefinition definition) {
         return new EsIndexManager(client, properties.getIndexName(), definition);
+    }
+
+    /**
+     * 权威源分片读取（重建回填用）。
+     */
+    @Bean
+    public ChunkIndexSource chunkIndexSource(JdbcTemplate jdbcTemplate) {
+        return new JdbcChunkIndexSource(jdbcTemplate);
+    }
+
+    /**
+     * 关键词索引全量重建（从权威源回填）。
+     */
+    @Bean
+    public KeywordIndexRebuilder keywordIndexRebuilder(ChunkIndexSource source,
+                                                      EsIndexManager esIndexManager) {
+        return new KeywordIndexRebuilder(source, esIndexManager);
     }
 }

@@ -169,12 +169,13 @@ public class IngestConfig {
     @Bean
     public DocumentIngestWriter documentIngestWriter(
             com.holarag.core.auth.GatewayIdentityResolver identityResolver,
+            com.holarag.core.auth.AclRepository aclRepository,
             DocumentObjectStore objectStore,
             DocumentMetadataRepository metadataRepository,
             TxMessageProducer producer,
             TenantUploadQuota uploadQuota) {
-        return new DocumentIngestWriter(identityResolver, objectStore, metadataRepository,
-                producer, uploadQuota);
+        return new DocumentIngestWriter(identityResolver, aclRepository, objectStore,
+                metadataRepository, producer, uploadQuota);
     }
 
     @Bean

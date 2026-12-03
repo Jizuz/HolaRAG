@@ -402,6 +402,11 @@ public interface KeywordIndex {
 - V1.0 实现：`EsKeywordIndex`——**Elasticsearch BM25**，中文用 IK 分词器（建索引 `ik_max_word` / 查询 `ik_smart`）；
 - **ES 是派生索引**：分片正文、权限、状态一律以 MySQL 为准，ES 可随时从权威源全量重建（`EsIndexManager#rebuildFromAuthoritativeSource`）；
 - **过滤字段必须为 `keyword` 类型**（`tenant_id` / `biz_domain` / `permission_tag` / `acl_group`），用 `text` 会走分词匹配，「任一命中」语义失效；
+  - **既有索引必须校验 mapping**：老索引 / 手工建的索引可能把这些字段建成 `text`，
+    过滤条件打在分词字段上**一条都命中不了**——表现为「上传成功、索引里有分片、接口 200、
+    模式显示 `KEYWORD_ONLY`」，却没有一条告警指向真正的原因；
+    `EsIndexManager.ensureIndexWithMappingCheck()` 做**只读**校验（不符即判不符），
+    `KeywordIndexSelfHeal` 在启动时据此**重建索引并从权威源回填**（ES 是派生数据，权威源在 MySQL）；
 - **数组过滤用 `terms` 查询**（ES 数组语义天然是「任一命中」，与 Qdrant `MatchAny` 对齐），**不得使用会产生 AND 语义的查询**；
 - **分词器降级**：IK 是第三方插件，部署环境未必安装。探测不到时降级为内置 `standard`（中文按单字切分，召回质量下降但链路可用），并置 `degraded=true` 告警。探测方式是「建临时索引指定该分词器」——比解析插件列表更可靠；
 - **单字中文查询**：IK 对单字匹配不稳定，服务层显式识别单字 query 并**降级为纯向量通路**（`degraded=true, mode=vector_only`），不得返回空集；
@@ -845,6 +850,7 @@ public interface KeywordIndex {
 | 写授权 | `AdminScopeChecker` | 精确到业务域：`kb:{业务域}:write`（通配语义见本节开头） |
 | 操作审计 | `AdminAuditService` | 四个写操作（编辑 / 软删 / 恢复 / 重建索引）**全部留痕**到 `audit_admin_log`：谁、何时、对哪个文档、做了什么、结果如何；**被拒的尝试也留**；审计写失败不影响操作本身 |
 | 可见范围收窄 | `GatewayIdentityResolver` | scope 只能收窄；业务域段为 `*` 视为「全部业务域」不收窄（与网关 claim 通配语义一致） |
+| 写入闸门 | `DocumentIngestWriter` | 三条写入口共用的唯一闸门：业务域可见性 + **授权组归属**（指定组必须属于调用方，否则 403）+ 租户配额；**权限标签兜底**（未指定时按「指定授权组的标签 → 调用方可见标签」推导——空标签集与任何可见标签集都无交集，会让分片对所有人不可见） |
 | 可见范围上下文 | `AdminAclContextService` | 只读出口：把授权映射算出的业务域 / 授权组 / 租户 / 权限标签交给前端，**前端下拉以引擎为准**（引擎的 `biz_domain` 是数据驱动的，前端自带词表会对不上——选出的域可能不在可见范围内，上传被 403；编辑时甚至会把业务域悄悄改掉） |
 | 文档与事务日志 | `DocumentMetadataRepository` | 文档状态变更、分片失效、`tx_log` 写入在**同一事务**；版本乐观校验防并发覆盖 |
 | 事务消息 | `TxMessageProducer` | 本地事务抛异常时**回滚**半消息——否则它会一直挂在 Broker 上被反复回查直至丢弃 |
@@ -1076,7 +1082,7 @@ Qdrant 别名原子切换指向新 collection
 6. Embedding 调用（`EmbeddingModel`）、向量写入 Qdrant；
 7. HTTP 接口 `POST /retrieve`；向量召回 + 关键词召回 + 应用层 RRF 融合 + MySQL 回表校验；——✅ **已实现**（`POST /api/v1/retrieve` + `QdrantVectorIndex` 适配器 + 回表校验 + 检索审计 + **百炼 Embedding 向量写入**）；⏳ 部署前提：`DASHSCOPE_API_KEY` 与 Qdrant 就绪，否则检索降级为关键词通路
 8. mcp-servers 实现 retrieve 工具，调用 RAG HTTP 接口；
-9. **【P0 安全】** 接入 DubheHub Agent 网关鉴权链路：网关注入 `X-User-Id` / `X-User-Scopes`，mcp-servers 透传至 RAG 应用；`GatewayIdentityResolver` 解析身份 → 查 `acl_user_group` → 计算可见范围。**接口不接收客户端传入的权限标签，用户身份不作工具入参**；`permission_tag`(OR) + `acl_group`(组间 OR / 组内 AND) 权限模型落地；审计日志写入 `audit_query_log`；——✅ **RAG 应用侧已实现**（`GatewayAuthFilter` + `GatewayIdentityResolver` + `AclRepository`）；⏳ mcp-servers 侧的身份透传待落地、检索审计待落地；
+9. **【P0 安全】** 接入 DubheHub Agent 网关鉴权链路：网关注入 `X-User-Id` / `X-User-Scopes`，mcp-servers 透传至 RAG 应用；`GatewayIdentityResolver` 解析身份 → 查 `acl_user_group` → 计算可见范围。**接口不接收客户端传入的权限标签，用户身份不作工具入参**；`permission_tag`(OR) + `acl_group`(组间 OR / 组内 AND) 权限模型落地；审计日志写入 `audit_query_log`；——✅ **RAG 应用侧已实现**（`GatewayAuthFilter` + `GatewayIdentityResolver` + `AclRepository`）；✅ **mcp-servers 侧身份透传已落地**（工具层只做透传）；✅ **检索审计已落地**（`audit_query_log` 按 `user_id` 可还原一次完整检索；此前因写入时 `tenant_id` 恒为空被数据库拒绝，已修）；
 10. **【P0 稳定性】** Resilience4j 熔断/超时/重试（每类依赖独立实例）；`retrieveExecutor` 与 `ingestExecutor` 物理隔离；降级矩阵（`degraded` + `mode` 字段）；`/retrieve` 限流与请求边界保护；
 11. **【P0 正确性】** 文档更新时旧 version chunk 的失效流程（§2.5.1）；RocketMQ 事务消息 + `tx_log` 回查保证 MySQL→MQ 不丢事件；PENDING 补偿扫描兜底；
 12. **【P0 文档写入安全】** 上传大小限制、扩展名白名单 + 魔数校验；网页抓取 SSRF 防护（协议白名单、内网 IP 拦截、重定向限制）——✅ 已实现：`UploadGuard`（大小/扩展名/魔数/伪装检测）、`SsrfGuard`（协议白名单、全 A 记录逐个校验、重定向复检）、`WebCrawler`（响应体/超时/重定向三重上限，连接固定到已校验 IP）；病毒扫描与解析沙箱见 §7.1 剩余项。**上传接口已接线**：`POST /api/v1/documents` 复用 `UploadGuard`，校验失败不落任何数据。
@@ -1117,7 +1123,13 @@ Qdrant 别名原子切换指向新 collection
 9. **权限标签不得使用 AND 语义**，否则 Qdrant 前置过滤失效、召回率断崖下跌（§2.4.1）；
 10. **双路召回的过滤条件必须同构**，任一路漏掉权限过滤会挤占 top_k 名额，表现为召回不足而非报错；
 11. **MySQL → MQ 走 RocketMQ 事务消息**，`tx_log` 与业务写在同一事务内落库，回查只查主库；查不到记录时返回 UNKNOWN 而非武断 ROLLBACK；
-12. Elasticsearch 的 IK 分词器插件依赖与集群容量需纳入压测；中文单字查询不命中，需在服务层降级处理。
+12. Elasticsearch 的 IK 分词器插件依赖与集群容量需纳入压测；中文单字查询不命中，需在服务层降级处理；
+13. **ES 索引的过滤字段必须是 `keyword`**（§2.4）：既有索引若被建成 `text`，过滤条件一条都命中不了，
+    且现象与「向量通路降级」几乎一样——靠日志区分，故启动时校验 mapping 并自动重建回填；
+14. **权限标签不允许为空集**：空标签集与任何可见标签集都无交集（OR 语义），
+    分片会变成「谁也看不见的死数据」；写入闸门因此对未指定标签的上传按授权组标签兜底；
+    仍为空时（授权组无标签且调用方无可见标签）保留空集并告警——
+    这类分片对「有标签的读者」仍不可见，属过滤侧语义缺口，待定（放宽过滤面会动权限模型，不擅自改）。
 
 ---
 

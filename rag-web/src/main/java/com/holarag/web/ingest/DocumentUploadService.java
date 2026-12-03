@@ -44,7 +44,7 @@ public class DocumentUploadService implements DocumentUploadOperation {
     @Override
     public DocumentUploadResult upload(GatewayIdentity identity, DocumentUploadCommand command) {
         // ① 可见范围 + 租户写入配额（共享写入闸门的第一段）
-        IngestPermit permit = ingestWriter.permit(identity, command.bizDomain());
+        IngestPermit permit = ingestWriter.permit(identity, command.bizDomain(), command.aclGroups());
 
         MultipartFile file = command.file();
         if (file == null || file.isEmpty()) {

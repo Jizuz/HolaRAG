@@ -234,6 +234,7 @@ class DocumentUploadServiceIntegrationTest {
                                         DocumentMetadataRepository metadataRepository) {
         return new DocumentIngestWriter(
                 new GatewayIdentityResolver(new StubAclRepository()),
+                new StubAclRepository(),
                 objectStore,
                 metadataRepository,
                 new TxMessageProducer(broker, "hola_rag_doc_change",
@@ -249,7 +250,7 @@ class DocumentUploadServiceIntegrationTest {
         MultipartFile file = new MockMultipartFile("file", fileName,
                 "application/octet-stream", content);
         return new DocumentUploadCommand(file, bizDomain, "dept-1",
-                List.of("tag-a"), List.of("group-a"));
+                List.of("tag-a"), List.of("group-hr"));
     }
 
     private Integer docInfoCount() {

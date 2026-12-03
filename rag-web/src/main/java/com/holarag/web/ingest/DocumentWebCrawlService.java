@@ -56,7 +56,7 @@ public class DocumentWebCrawlService implements DocumentWebCrawlOperation {
             throw new IllegalArgumentException("url 必填");
         }
         // ① 写入许可：可见范围 + 租户配额（**必须在抓取之前**）
-        IngestPermit permit = ingestWriter.permit(identity, command.bizDomain());
+        IngestPermit permit = ingestWriter.permit(identity, command.bizDomain(), command.aclGroups());
 
         // ② 抓取（舱壁限制并发，超限直接拒绝不排队）
         return bulkhead.executeSupplier(() -> fetchAndStore(permit, command));

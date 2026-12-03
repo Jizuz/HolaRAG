@@ -2,12 +2,15 @@ package com.holarag.core.keyword;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.elasticsearch._types.mapping.Property;
+import co.elastic.clients.elasticsearch.indices.GetMappingResponse;
+import co.elastic.clients.elasticsearch.indices.get_mapping.IndexMappingRecord;
 import co.elastic.clients.elasticsearch.core.BulkRequest;
 import co.elastic.clients.elasticsearch.core.bulk.BulkOperation;
 import co.elastic.clients.elasticsearch.core.BulkResponse;
 import co.elastic.clients.elasticsearch.core.search.Hit;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,6 +28,13 @@ import org.slf4j.LoggerFactory;
 public class EsIndexManager {
 
     private static final Logger log = LoggerFactory.getLogger(EsIndexManager.class);
+
+    /** 过滤字段：必须是 keyword 类型（README §2.4 的硬约束）。 */
+    static final List<String> FILTER_FIELDS = List.of(
+            EsIndexDefinition.FIELD_TENANT_ID,
+            EsIndexDefinition.FIELD_BIZ_DOMAIN,
+            EsIndexDefinition.FIELD_PERMISSION_TAG,
+            EsIndexDefinition.FIELD_ACL_GROUP);
 
     private final ElasticsearchClient client;
     private final String indexName;
@@ -52,6 +62,48 @@ public class EsIndexManager {
             return true;
         } catch (IOException | RuntimeException e) {
             throw new EsAccessException("创建索引失败: " + indexName, e);
+        }
+    }
+
+    /**
+     * 校验既有索引的 mapping 是否符合过滤语义（<b>只读</b>，不破坏索引）。
+     *
+     * <p><b>为什么必须校验</b>：过滤字段若被建成 {@code text}，分词后匹配不上，
+     * 关键词召回会<b>恒为空</b>——索引里有分片、接口返回 200、模式还显示
+     * {@code KEYWORD_ONLY}，唯独没有一条告警指向真正的原因。
+     * 既有索引可能早于「过滤字段必须 keyword」这条约束（老索引 / 手工建的索引），
+     * {@code ensureIndex()} 只看「索引在不在」，因此需要单独一道只读校验。
+     *
+     * @return mapping 校验结果（是否相符 + 不符的字段）
+     */
+    public MappingCheck ensureIndexWithMappingCheck() {
+        try {
+            if (!client.indices().exists(e -> e.index(indexName)).value()) {
+                // 索引不存在：按定义建好即合规
+                ensureIndex();
+                return new MappingCheck(true, List.of());
+            }
+            List<String> mismatched = new ArrayList<>();
+            GetMappingResponse response = client.indices().getMapping(m -> m.index(indexName));
+            Map<String, IndexMappingRecord> result = response.result();
+            IndexMappingRecord mapping = result == null ? null : result.get(indexName);
+            Map<String, Property> properties = mapping == null || mapping.mappings() == null
+                    ? Map.of()
+                    : mapping.mappings().properties();
+            for (String field : FILTER_FIELDS) {
+                Property property = properties.get(field);
+                // 缺失或不是 keyword → 不符（text 会走分词匹配，「任一命中」语义失效）
+                if (property == null || !property.isKeyword()) {
+                    mismatched.add(field);
+                }
+            }
+            if (!mismatched.isEmpty()) {
+                log.warn("[EsIndex] 索引 mapping 与过滤语义不符 index={} fields={} —— 关键词召回会恒为空，需重建索引",
+                        indexName, mismatched);
+            }
+            return new MappingCheck(mismatched.isEmpty(), List.copyOf(mismatched));
+        } catch (IOException | RuntimeException e) {
+            throw new EsAccessException("校验索引 mapping 失败: " + indexName, e);
         }
     }
 
@@ -141,6 +193,15 @@ public class EsIndexManager {
         bulkIndex(authoritativeChunks);
         log.info("[EsIndex] 全量重建完成 index={} 分片数={}", indexName, authoritativeChunks.size());
         return authoritativeChunks.size();
+    }
+
+    /**
+     * 索引 mapping 校验结果。
+     *
+     * @param matched          是否与过滤语义相符
+     * @param mismatchedFields 不符的字段（过滤字段缺失或不是 keyword）
+     */
+    public record MappingCheck(boolean matched, List<String> mismatchedFields) {
     }
 
     /**
