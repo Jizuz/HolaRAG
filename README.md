@@ -849,6 +849,45 @@ public interface KeywordIndex {
 | 删除事件 | `DocumentChangeHandler` | 按操作类型分流：DELETE → 投递分片删除事件清理索引；UPSERT → 走解析入库；已删除文档的写入事件丢弃 |
 | 索引侧删除 | `DocumentIndexConsumer` | 删除前**以权威源为准**：分片已重新生效则不删，避免过期的删除事件抹掉恢复后的内容 |
 
+#### 2.11.1 前端（chatte）改造映射表
+
+> 旧管理接口随 mcp-servers 的 RAG 代码删除（`/rag/admin/doc/*`，9 个端点）后，
+> 前端（chatte）必须改指本节的管理面。
+> **入口不再直连引擎，一律经 DubheHub 网关**：生产路由 R26 `/rag/api/(.*)` → 引擎 `/api/$1`。
+
+**基址**：旧的 `RAG_API_BASE_URL`（直连 mcp-servers `:8090`）→ 新的 `<网关>/rag/api`
+（开发环境经 Vite 代理 `/rag` 指向网关，不再指向 `:8090`）。
+
+**端点映射**：
+
+| 旧（mcp-servers） | 新（HolaRAG，经网关） | 变化 |
+|---|---|---|
+| GET `/rag/admin/doc/page` | GET `/rag/api/v1/admin/documents/page` | 参数 `docGroup`→`bizDomain`、`pageSize`→`size`；新增 `keyword`（标题关键字）、`status`（字符串状态） |
+| GET `/rag/admin/doc/detail?docId=` | GET `/rag/api/v1/admin/documents/{docId}` | 查询参数 → 路径参数 |
+| POST `/rag/admin/doc/upload`（multipart） | POST `/rag/api/v1/documents`（multipart） | 表单字段 `docGroup`→**必填** `bizDomain`；新增**必填** `aclGroups`（授权组）；**标题由文件名推导**（引擎不接受标题字段） |
+| POST `/rag/admin/doc/crawl`（表单） | POST `/rag/api/v1/documents/crawl`（JSON） | 体 `{url, bizDomain, title?, ownerDept?, permissionTags?, aclGroups?}` |
+| POST `/rag/admin/doc/add` | POST `/rag/api/v1/documents/text`（JSON） | 体 `{title, content, bizDomain, ownerDept?, permissionTags?, aclGroups?}`（粘贴文本入库） |
+| POST `/rag/admin/doc/update`（表单） | PUT `/rag/api/v1/admin/documents/{docId}`（JSON） | 体 `{title, bizDomain, ownerDept?, permissionTags?, aclGroups?}`；**只改元数据，不改正文**（正文变更需重新上传） |
+| POST `/rag/admin/doc/delete` | DELETE `/rag/api/v1/admin/documents/{docId}` | 方法与路径都变 |
+| POST `/rag/admin/doc/restore` | POST `/rag/api/v1/admin/documents/{docId}/restore` | 查询参数 → 路径参数 |
+| POST `/rag/admin/doc/rebuild-bm25`（全量） | POST `/rag/api/v1/admin/documents/{docId}/reindex` | **粒度由全量改为单文档** |
+
+**三处破坏性变更**（前端不同步改就直接失败）：
+
+1. **鉴权**：旧管理接口**完全无鉴权**；新接口**必须携带用户令牌**（`Authorization: Bearer`）——
+   网关据此注入身份头与共享凭证，缺身份一律 401，写操作还要求 `kb:{业务域}:write`，否则 403；
+2. **请求形状**：表单参数 → JSON 体（crawl / text / update），路径参数化（detail / update / delete / restore）；
+3. **语义**：状态由 `0/1` 改为 `PENDING / PARSING / ACTIVE / DELETED / PARSE_FAILED`；
+   **详情不再返回正文**（引擎只给元数据与生效分片数），编辑也不再改正文。
+
+**授权组是硬要求**：分片必须带 `acl_group`，否则引擎入库时拒绝该分片
+（表现为「上传成功但搜不到」）。前端上传弹窗因此把授权组设为必填，
+默认值取环境变量 `VITE_RAG_DEFAULT_ACL_GROUP`。
+
+**落地状态**：chatte 前端改造已落地（`src/config/index.ts`、`src/api/knowledge.ts`、
+`src/types.ts`、`src/components/UploadDocModal.tsx`、`src/pages/AdminDocListPage.tsx`），
+类型检查与构建通过；⏳ 端到端联调待网关路由 R26 与引擎部署就绪后跑通。
+
 ---
 
 ---
