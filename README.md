@@ -886,7 +886,29 @@ public interface KeywordIndex {
 
 **落地状态**：chatte 前端改造已落地（`src/config/index.ts`、`src/api/knowledge.ts`、
 `src/types.ts`、`src/components/UploadDocModal.tsx`、`src/pages/AdminDocListPage.tsx`），
-类型检查与构建通过；⏳ 端到端联调待网关路由 R26 与引擎部署就绪后跑通。
+类型检查与构建通过。
+
+**端到端已跑通**（真实用户令牌 → 网关 R26 → 引擎）：
+
+| 场景 | 结果 |
+|---|---|
+| 列表 / 详情（有写 scope 的用户令牌） | 200 / 200，返回结构见前端解析约定 |
+| 编辑 / 软删 / 恢复 / 重建索引 | 202 / 202 / 202 / 202（`{docId, status, version}`） |
+| 只读 scope 的写操作 | 403（`{code: FORBIDDEN}`） |
+| 无令牌 | 401（网关拒绝，未到引擎） |
+| 缺网关共享凭证 | 401（引擎 `GatewayAuthFilter` 拒绝外部伪造的身份头） |
+
+> **网关侧两处写法（DubheHub 侧已修，实测踩坑）**：路由匹配用通配 `"/rag/api/*"`
+> （APISIX 的 `uri` 是前缀匹配，正则字面量永不命中）；路径改写用
+> `proxy-rewrite.regex_uri`（通配匹配不填 `$1`）；且 `R25` 的 `"/rag/*"` 必须移除，
+> 否则先注册者胜出、请求永远到不了引擎。插件文件改完**要重启网关容器**
+> （Lua 模块在 worker 启动时加载）。
+
+> **知识库管理员需要两侧齐备**（缺任一侧即 403，fail-safe）：
+> ① **用户中心标记** `kb_admin=1` → 签发的令牌携带 `kb:*:write`（功能授权）；
+> ② **引擎侧授权映射** `acl_user_group`（用户 → 授权组 → 租户 / 业务域）→ 可见范围。
+> 只做①不给②，引擎算不出可见范围，报「无法确定租户，拒绝操作」；
+> 只做②不给①，令牌没有写 scope，写操作同样 403。
 
 ---
 
