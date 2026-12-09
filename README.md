@@ -6,6 +6,97 @@
 >
 > **阅读指引**：§1.4 是本次评审收口的五项关键决策，**开工前必须先确认**；§2 是施工级详细设计；§7 是缺口补齐方案，其中 P0 项已进入 V1.0 范围（见 §5）。
 
+---
+
+## 速览：架构 · 决策 · 启动 · 对接
+
+> 本仓是**知识库引擎（RAG）**——YiBot 的 `search_knowledge_base` 工具与 Chatte 的知识库后台
+> 都**经 DubheHub 网关**打到本引擎（`/rag/api/*`）。本 README 是施工级架构文档，
+> 下面四件事先看这里，细节按 § 索引。
+
+| 想了解 | 在本文档的位置 |
+| --- | --- |
+| **架构设计** | §1.1 目标 / §1.3 约束与设计目标 → §2 施工级详细设计 → §「工程形态」（模块划分 / 依赖基线 / 表结构管理）→ §「系统分层架构」图 |
+| **关键设计思路** | §1.4 **本次评审收口的五项关键决策**（开工前必须先确认）→ §7 缺口补齐方案（P0 项已进入 V1.0 范围） |
+| **启动流程** | 本文「启动流程（速查）」→ §「本地启动」（依赖服务 / RocketMQ 主题 / ES+IK 镜像 / 构建启动 / 验证） |
+| **对接方法** | 本文「对接方法（速查）」→ §2.11 知识库管理面接口 → §7.1.1 身份与权限上下文 |
+
+### 在平台中的位置
+
+```
+Chatte :5173 ─┐                                  ┌───────────────────────────────┐
+               ├─► DubheHub APISIX :19080（唯一入口）─┤ /rag/api/*  → HolaRAG :8080   │
+YiBot :8000 ──┘   （auth 模式：验签→scope→注入身份头）└─► mcp-servers :8090（/retrieve）
+                                                          │
+                                              MySQL(权威) · Qdrant(向量) · ES(BM25) · RocketMQ(事件)
+```
+
+### 启动流程（速查）
+
+| 依赖 | 地址 | 必需 | 说明 |
+| --- | --- | --- | --- |
+| MySQL 8.0 | `:3306` 库 `hola_rag` | ✅ | **权威源**（文档 / 分片 / 授权组 / 审计） |
+| RocketMQ | `:8081`（Proxy，gRPC） | ✅ | 文档变更事件（**事务消息**；缺主题 → 消费者启动失败） |
+| Qdrant | `:6333` | ✅ | 稠密向量（**可替换的索引缝**） |
+| Elasticsearch | `:9200` | ✅ | 关键词召回（需 IK 分词插件，版本须与 ES 一致） |
+| DubheHub 网关 | `:19080` | 生产必需 | `/rag/api/*` → 本引擎（注入身份头 + 共享凭证） |
+| user-center | `:18090` | 生产必需 | 用户令牌签发（网关验签用其 JWKS） |
+
+**全系统顺序（自底向上）**：MySQL / Redis → DubheHub 网关 + 控制面 → user-center →
+**HolaRAG :8080** → mcp-servers :8090 → YiBot :8000 → Chatte :5173 / Station :5174。
+
+```bash
+# 构建
+./mvnw -B clean package -DskipTests
+# 启动（多实例：Nacos 注册 + ShedLock 互斥）
+java -jar rag-web/target/rag-web-*.jar
+# 验证
+curl -s http://127.0.0.1:8080/actuator/health
+```
+
+> RocketMQ 主题须先在 broker 上建好（`hola_rag_doc_change` 必须是 **TRANSACTION** 类型，
+> `hola_rag_chunk_index` 为普通主题）；ES 须带 IK 插件（见 §本地启动）。
+
+### 对接方法（速查）
+
+**唯一入口经网关**：`/rag/api/*` → 引擎 `/api/*`（R26）。前端与 mcp-servers **不再直连引擎**。
+
+| 调用方 | 路径 | 鉴权 | 身份 |
+| --- | --- | --- | --- |
+| Chatte 前端 | `/rag/api/v1/admin/**` | `Authorization: Bearer {用户 access}` | 网关验签后注入 `X-User-Id` / `X-User-Scopes` |
+| 网关 → mcp-servers → 引擎 | `POST /retrieve` | 共享凭证 + 透传身份头 | 同上 |
+
+**身份头约定**（用户身份走请求头，**不作工具入参**）：
+
+- `X-User-Id`——最终用户 id（缺失 → **401**，不降级为匿名可读）
+- `X-User-Scopes`——用户 scope（`kb:{业务域}:read|write`、`rights:{uid}:*` 等）
+
+**权限判定**：引擎按「网关注入的 scope ∩ 服务端从身份头推导的可见范围」共同判定——
+scope 只**收窄**、绝不扩大（可见范围由 `acl_user_group` 的 `biz_domain` / `permission_tag` 推导）。
+
+**管理面接口**（引擎基址 `/api/v1/admin`，经网关 `/rag/api/v1/admin/...`）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/acl-context` | 可见范围上下文（前端下拉**以引擎为准**） |
+| GET | `/api/v1/admin/documents/page` | 分页列表（`bizDomain` / `status` / `keyword` / `page` / `size`） |
+| GET | `/api/v1/admin/documents/{docId}` | 详情（元数据 + 生效分片数） |
+| PUT | `/api/v1/admin/documents/{docId}` | 编辑元数据（标题 / 业务域 / 归属部门 / 权限标签 / 授权组） |
+| DELETE | `/api/v1/admin/documents/{docId}` | 软删 |
+| POST | `/api/v1/admin/documents/{docId}/restore` | 恢复（仅对已删除文档生效） |
+| POST | `/api/v1/admin/documents/{docId}/reindex` | 重建索引（单文档粒度） |
+
+**错误语义**：`401` 缺最终用户身份 ｜ `403` 越权（业务域不可见 / 缺 `kb:{域}:write`）｜
+`404` 文档**不存在或不可见**（不可区分——403 等于确认存在）｜ `409` 状态冲突。
+
+```bash
+# 可见范围上下文（前端下拉数据源）
+curl -s http://127.0.0.1:19080/rag/api/v1/admin/acl-context \
+  -H "Authorization: Bearer $USER_ACCESS_TOKEN"
+```
+
+---
+
 ## 文档概述
 
 ### 1.1 目标
