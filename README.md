@@ -224,6 +224,35 @@ curl -s http://127.0.0.1:19080/rag/api/v1/admin/acl-context \
 #     写成宿主机 LAN IP 时，**容器内连不通**（docker 端口映射不支持 hairpin），
 #     表现为消费者启动失败 "Expected the service SimpleConsumerImpl-1 [FAILED]"。
 #     配置在挂载的 broker.conf 里，改完需重启 broker 生效。
+#
+# 1.3 brokerIP1 一律写 127.0.0.1（**不写宿主 LAN IP**）：
+#     宿主网卡 IP 会变（本机已从 192.168.1.75 变成 192.168.1.78），
+#     写死 LAN IP 会在换网络/换网段后静默失效；回环地址不受影响。
+#     代价：**容器内的 mqadmin 要用 broker 容器里的 127.0.0.1** 去连 broker，
+#     所以建主题的命令要在 broker 容器内执行（见 1.1）。
+#
+# 1.4 RocketMQ 5.x 的 **proxy 必须独立进程**（mqproxy），broker 的 enableProxy 不会拉起它：
+#     引擎用的是 rocketmq-client-java（gRPC 客户端），只认 proxy 端点
+#     （rocketmq.proxy-endpoint=127.0.0.1:8081），没有 proxy 就连不上。
+#     同容器双进程的命令形如：
+#       sh -c 'cd $ROCKETMQ_HOME/bin && ./mqbroker -n rmqnamesrv:9876 -c /home/rocketmq/conf/broker.conf \
+#              & (等 broker 在 namesrv 注册完成) && ./mqproxy -n rmqnamesrv:9876 & wait'
+#     两个细节：① 代理必须在 **broker 注册完成之后**再起，否则
+#        "create system broadcast topic DefaultHeartBeatSyncerTopic failed"；
+#        ② broker 真正读的配置路径是 /home/rocketmq/conf/broker.conf
+#        （不是版本号目录那份），配置要挂到这个路径并用 -c 显式指定；
+#        ③ 存储卷属主要与容器用户一致（uid 3000），否则 broker 启动即失败。
+#
+# 1.5 对象存储 MinIO（原始文件落桶，MySQL 只存对象 key）：
+#     docker run -d --name hola-minio -p 9000:9001 -p 9001:9001 \
+#       -v hola-minio-data:/data \
+#       -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+#       minio/minio:RELEASE.2025-04-22T22-12-26Z
+#     引擎侧：OBJECT_STORE_TYPE=minio（默认）/ MINIO_ENDPOINT=http://127.0.0.1:9000
+#             MINIO_ACCESS_KEY=minioadmin / MINIO_SECRET_KEY=minioadmin
+#             MINIO_BUCKET=hola-rag（不存在时引擎启动自动建桶）
+#     控制台 http://127.0.0.1:9001；
+#     多实例部署必须用它——本地目录（object-store.type=local）多实例之间读不到彼此写的文件。
 
 # 2. 构建并测试
 mvn clean test          # 单测不依赖外部服务；ES 集成测试在 ES 不可用时自动跳过
