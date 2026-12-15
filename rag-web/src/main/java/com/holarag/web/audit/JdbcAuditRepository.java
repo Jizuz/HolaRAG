@@ -32,14 +32,15 @@ public class JdbcAuditRepository implements AuditRepository {
                 INSERT INTO audit_query_log (trace_id, app_id, user_id, tenant_id, query_text, query_hash,
                                             vector_candidates, keyword_candidates, after_filter_count,
                                             filtered_chunk_ids, returned_chunk_ids, returned_count,
-                                            degraded, mode, latency_ms)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON), CAST(? AS JSON), ?, ?, ?, ?)
+                                            degraded, mode, latency_ms, vector_source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON), CAST(? AS JSON), ?, ?, ?, ?, ?)
                 """,
                 record.traceId(), record.appId(), record.userId(), record.tenantId(),
                 record.queryText(), record.queryHash(),
                 record.vectorCandidates(), record.keywordCandidates(), record.afterFilterCount(),
                 toJson(record.filteredChunkIds()), toJson(record.returnedChunkIds()),
-                record.returnedCount(), record.degraded(), record.mode(), record.latencyMs());
+                record.returnedCount(), record.degraded(), record.mode(), record.latencyMs(),
+                record.vectorSource());
     }
 
     private String toJson(Object value) {

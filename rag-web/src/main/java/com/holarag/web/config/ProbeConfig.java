@@ -83,7 +83,7 @@ public class ProbeConfig {
      */
     private boolean mqPortReachable(String proxyEndpoint) {
         String host = proxyEndpoint;
-        int port = 8081;
+        int port = 8876;
         int idx = proxyEndpoint.lastIndexOf(':');
         if (idx > 0) {
             host = proxyEndpoint.substring(0, idx);

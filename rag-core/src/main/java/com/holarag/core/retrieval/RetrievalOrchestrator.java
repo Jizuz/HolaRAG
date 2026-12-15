@@ -2,6 +2,9 @@ package com.holarag.core.retrieval;
 
 import com.holarag.core.keyword.KeywordHit;
 import com.holarag.core.keyword.KeywordIndex;
+import com.holarag.core.vector.SimpleVectorChannel;
+import com.holarag.core.vector.VectorChannel;
+import com.holarag.core.vector.VectorEmbedder;
 import com.holarag.core.vector.VectorHit;
 import com.holarag.core.vector.VectorIndex;
 
@@ -23,6 +26,11 @@ import org.slf4j.LoggerFactory;
  *   <li><b>单路不可用不导致整体失败</b>——降级为单路并标注 {@code degraded} 与
  *       {@code mode}；两路均不可用时返回 {@code mode=NONE}，不编造结果。</li>
  * </ol>
+ *
+ * <p><b>向量通路内部还有一层通道故障转移</b>：向量通路由若干「通道」组成，
+ * 每个通道自带模型与<b>与其向量空间匹配的</b>索引。当前通道不可用时按顺序切换到下一通道，
+ * 用哪个通道的向量就查哪个通道的索引——不同模型的向量空间不可比，
+ * 跨空间混查不会报错，只会让召回静默变差（README §2.3.1）。
  */
 public class RetrievalOrchestrator {
 
@@ -31,9 +39,11 @@ public class RetrievalOrchestrator {
     /** RRF 平滑常数，标准取值 60。 */
     public static final int RRF_K = 60;
 
-    private final VectorIndex vectorIndex;
+    /** 单通道装配时使用的通道标识。 */
+    public static final String DEFAULT_CHANNEL_ID = "default";
+
+    private final List<VectorChannel> channels;
     private final KeywordIndex keywordIndex;
-    private final QueryEmbeddingProvider embeddingProvider;
 
     public RetrievalOrchestrator(VectorIndex vectorIndex, KeywordIndex keywordIndex) {
         this(vectorIndex, keywordIndex, query -> new float[0]);
@@ -42,9 +52,19 @@ public class RetrievalOrchestrator {
     public RetrievalOrchestrator(VectorIndex vectorIndex,
                                  KeywordIndex keywordIndex,
                                  QueryEmbeddingProvider embeddingProvider) {
-        this.vectorIndex = vectorIndex;
+        this(List.of(new SimpleVectorChannel(DEFAULT_CHANNEL_ID, 0, embeddingProvider, vectorIndex)),
+                keywordIndex);
+    }
+
+    /**
+     * 多通道装配（容灾链）。
+     *
+     * @param channels     向量通道，<b>顺序即优先级</b>
+     * @param keywordIndex 关键词索引
+     */
+    public RetrievalOrchestrator(List<VectorChannel> channels, KeywordIndex keywordIndex) {
+        this.channels = channels == null ? List.of() : List.copyOf(channels);
         this.keywordIndex = keywordIndex;
-        this.embeddingProvider = embeddingProvider;
     }
 
     /**
@@ -73,22 +93,33 @@ public class RetrievalOrchestrator {
 
         List<VectorHit> vectorHits = List.of();
         List<KeywordHit> keywordHits = List.of();
-        boolean vectorFailed = false;
         boolean keywordFailed = false;
+        String vectorSource = null;
 
-        // 稠密向量通路：Embedding 不可用时降级
+        // 稠密向量通路：按通道顺序尝试，首个可用通道胜出（不做跨通道融合——
+        // 不同空间的相似度分数不可比，融合跨空间排名没有意义）
         if (budgetExhausted(deadlineNanos)) {
-            vectorFailed = true;
             log.info("[Retrieval] 时间预算已耗尽，跳过向量通路 query={}", query);
         } else {
-            try {
-                float[] vector = embeddingProvider.embed(query);
-                vectorHits = vectorIndex.query(vector, topK, sharedFilter);
-            } catch (RuntimeException e) {
-                vectorFailed = true;
-                log.warn("[Retrieval] 向量通路失败，降级处理: {}", e.getMessage());
+            for (VectorChannel channel : channels) {
+                if (budgetExhausted(deadlineNanos)) {
+                    log.info("[Retrieval] 时间预算已耗尽，跳过剩余向量通道 query={} channel={}",
+                            query, channel.id());
+                    break;
+                }
+                try {
+                    // 向量与索引同源：一定用本通道生成的向量查本通道的索引
+                    float[] vector = channel.embed(query);
+                    vectorHits = channel.index().query(vector, topK, sharedFilter);
+                    vectorSource = channel.id();
+                    break;
+                } catch (RuntimeException e) {
+                    log.warn("[Retrieval] 向量通道不可用，尝试下一通道 channel={} reason={}",
+                            channel.id(), e.getMessage());
+                }
             }
         }
+        boolean vectorFailed = vectorSource == null;
 
         // 关键词通路：单字 query 跳过（中文分词器对单字匹配不稳定）
         if (!singleChar) {
@@ -108,16 +139,20 @@ public class RetrievalOrchestrator {
         }
 
         RetrievalMode mode = resolveMode(vectorHits, keywordHits, vectorFailed, keywordFailed, singleChar);
-        boolean degraded = mode != RetrievalMode.BOTH;
+        // 切到备用通道也算降级：主通道已经不可用，必须让运维看得见
+        boolean servedByFallback = vectorSource != null && !channels.isEmpty()
+                && !channels.get(0).id().equals(vectorSource);
+        boolean degraded = mode != RetrievalMode.BOTH || servedByFallback;
 
         if (mode == RetrievalMode.NONE) {
             log.error("[Retrieval] 两路召回均不可用，返回空结果（不编造）: query={}", query);
             return new RetrievalResult(List.of(), true, RetrievalMode.NONE,
-                    vectorHits.size(), keywordHits.size());
+                    vectorHits.size(), keywordHits.size(), null);
         }
 
         List<RetrievedChunk> fused = rrfFuse(vectorHits, keywordHits, topK);
-        return new RetrievalResult(fused, degraded, mode, vectorHits.size(), keywordHits.size());
+        return new RetrievalResult(fused, degraded, mode, vectorHits.size(), keywordHits.size(),
+                vectorSource);
     }
 
     /**
@@ -189,9 +224,11 @@ public class RetrievalOrchestrator {
 
     /**
      * 查询向量化提供方。生产实现调用 EmbeddingModel；测试可注入空实现。
+     *
+     * @deprecated 通道化后请用 {@link VectorEmbedder}
      */
+    @Deprecated
     @FunctionalInterface
-    public interface QueryEmbeddingProvider {
-        float[] embed(String query);
+    public interface QueryEmbeddingProvider extends VectorEmbedder {
     }
 }

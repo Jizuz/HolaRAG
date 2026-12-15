@@ -9,7 +9,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public class MqProperties {
 
     /** RocketMQ Proxy 端点（gRPC） */
-    private String proxyEndpoint = "127.0.0.1:8081";
+    private String proxyEndpoint = "127.0.0.1:8876";
 
     /** 文档变更主题 */
     private String topic = "hola_rag_doc_change";

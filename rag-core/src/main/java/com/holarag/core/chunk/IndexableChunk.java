@@ -1,4 +1,4 @@
-package com.holarag.core.keyword;
+package com.holarag.core.chunk;
 
 import java.util.List;
 

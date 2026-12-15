@@ -87,7 +87,8 @@ public class RetrievalAuditService {
                 outcome.chunks().size(),
                 outcome.degraded(),
                 outcome.mode() == null ? null : outcome.mode().name(),
-                latencyMs);
+                latencyMs,
+                outcome.vectorSource());
     }
 
     private static String truncate(String query) {

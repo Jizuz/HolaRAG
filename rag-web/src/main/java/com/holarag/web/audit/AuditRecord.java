@@ -20,6 +20,7 @@ import java.util.List;
  * @param degraded           是否降级
  * @param mode               实际生效的召回通路
  * @param latencyMs          总耗时（毫秒）
+ * @param vectorSource       实际生效的向量通道标识（向量通路未生效时为 null）
  */
 public record AuditRecord(String traceId,
                            String appId,
@@ -35,7 +36,8 @@ public record AuditRecord(String traceId,
                            int returnedCount,
                            boolean degraded,
                            String mode,
-                           long latencyMs) {
+                           long latencyMs,
+                           String vectorSource) {
 
     /**
      * 被剔除的分片及原因。

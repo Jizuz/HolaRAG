@@ -1,5 +1,8 @@
 package com.holarag.core.keyword;
 
+import com.holarag.core.chunk.ChunkIndexSource;
+import com.holarag.core.chunk.IndexableChunk;
+
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.json.jackson.JacksonJsonpMapper;
 import co.elastic.clients.transport.rest_client.RestClientTransport;

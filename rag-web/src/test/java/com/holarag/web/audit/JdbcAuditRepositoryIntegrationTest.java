@@ -51,7 +51,7 @@ class JdbcAuditRepositoryIntegrationTest {
         AuditRecord record = new AuditRecord(traceId, "mcp-servers", "user-1", "tenant-1",
                 "制度", "a".repeat(64), 5, 3, 1,
                 List.of(new AuditRecord.RejectedEntry("chunk-2", "分片已失效")),
-                List.of("chunk-1"), 1, false, "BOTH", 42L);
+                List.of("chunk-1"), 1, false, "BOTH", 42L, "ollama");
 
         JdbcAuditRepository repository = new JdbcAuditRepository(jdbc);
         repository.save(record);
@@ -67,6 +67,8 @@ class JdbcAuditRepositoryIntegrationTest {
         assertThat(((Number) row.get("latency_ms")).longValue()).isEqualTo(42L);
         assertThat(row.get("filtered_chunk_ids").toString()).contains("chunk-2");
         assertThat(row.get("returned_chunk_ids").toString()).contains("chunk-1");
+        // 实际生效的向量通道必须落库：主通道长期挂着、一直用备用这件事要能被按通道聚合发现
+        assertThat(row.get("vector_source")).isEqualTo("ollama");
 
         jdbc.update("DELETE FROM audit_query_log WHERE trace_id = ?", traceId);
     }
@@ -78,7 +80,7 @@ class JdbcAuditRepositoryIntegrationTest {
         String traceId = "trace-" + java.util.UUID.randomUUID();
         AuditRecord record = new AuditRecord(traceId, "mcp-servers", "user-1", "tenant-1",
                 "Bearer secret-token 制度", "b".repeat(64), 1, 1, 1,
-                List.of(), List.of("chunk-1"), 1, false, "BOTH", 10L);
+                List.of(), List.of("chunk-1"), 1, false, "BOTH", 10L, null);
 
         new JdbcAuditRepository(jdbc).save(record);
 

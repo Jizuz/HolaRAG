@@ -37,10 +37,13 @@ public class JdbcTaskLock implements TaskLock {
 
     @Override
     public boolean tryLock(String taskName) {
-        Instant now = Instant.now();
-        Instant expiresAt = now.plus(lockTimeout);
+        // 截断到毫秒：TIMESTAMP(3) 存的是毫秒精度，写入前先对齐，
+        // 否则「写进去的值」与「读回来比较的值」可能差 1 毫秒（MySQL 对超出精度的部分会四舍五入），
+        // 表现为「明明抢到了锁却判定没拿到」，任务永远不执行。
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        Instant expiresAt = now.plus(lockTimeout).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
         try {
-            int updated = jdbcTemplate.update(
+            jdbcTemplate.update(
                     "INSERT INTO " + tableName + " (name, locked_until, locked_at) VALUES (?, ?, ?) "
                             + "ON DUPLICATE KEY UPDATE locked_until = IF(locked_until < ?, ?, locked_until), "
                             + "locked_at = IF(locked_until < ?, ?, locked_at)",
@@ -48,8 +51,12 @@ public class JdbcTaskLock implements TaskLock {
                     java.sql.Timestamp.from(now),
                     java.sql.Timestamp.from(expiresAt), java.sql.Timestamp.from(now),
                     java.sql.Timestamp.from(now));
-            // 仅当锁由「已过期」变为「本次持有」时，locked_at 才会被刷新为本次时间
-            boolean acquired = updated > 0 && isHeldByCurrentAttempt(taskName, now);
+            // 判定归属：读回 locked_until，与本次写入的到期时间一致才说明锁是「本次拿到」的。
+            //
+            // 不能用 affected rows 判定：MySQL Connector/J 默认返回「命中行数」，
+            // 未发生变化的 UPDATE 也返回 1——会把「别人已持锁」误判成「本次拿到」，
+            // 于是相隔不到 1 秒的两个实例会同时进入任务（破坏性操作并发执行）。
+            boolean acquired = isHeldByCurrentAttempt(taskName, expiresAt);
             if (!acquired) {
                 log.debug("[TaskLock] 任务 {} 已被其他实例持锁，本次跳过", taskName);
             }
@@ -70,16 +77,24 @@ public class JdbcTaskLock implements TaskLock {
     }
 
     /**
-     * 判断锁的持有时间是否为本次尝试写入的时间。
+     * 判断锁当前是否由本次尝试持有。
      *
-     * <p>用于区分「抢占成功」与「命中已存在的有效锁」——后者不应被误判为获取成功。
+     * <p>判据是 {@code locked_until} 与本次写入的到期时间<b>完全一致</b>：
+     * <ul>
+     *   <li>本次插入 / 本次把已过期的锁刷新 → {@code locked_until} 就是本次写的值 → 持有；</li>
+     *   <li>别人正持锁 → {@code locked_until} 是对方的值 → 不持有。</li>
+     * </ul>
+     *
+     * <p><b>为什么不用「时间差小于 1 秒」</b>：那个判据无法区分
+     * 「同一毫秒内的另一个实例」——两者都像是「刚写入」，结果两个实例一起执行破坏性任务。
      */
-    private boolean isHeldByCurrentAttempt(String taskName, Instant attemptAt) {
-        java.sql.Timestamp lockedAt = jdbcTemplate.queryForObject(
-                "SELECT locked_at FROM " + tableName + " WHERE name = ?", java.sql.Timestamp.class, taskName);
-        if (lockedAt == null) {
+    private boolean isHeldByCurrentAttempt(String taskName, Instant expiresAt) {
+        java.sql.Timestamp lockedUntil = jdbcTemplate.queryForObject(
+                "SELECT locked_until FROM " + tableName + " WHERE name = ?",
+                java.sql.Timestamp.class, taskName);
+        if (lockedUntil == null) {
             return false;
         }
-        return Math.abs(lockedAt.getTime() - attemptAt.toEpochMilli()) < 1000L;
+        return lockedUntil.getTime() == expiresAt.toEpochMilli();
     }
 }

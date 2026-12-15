@@ -1,6 +1,7 @@
 package com.holarag.core.chunk;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.holarag.core.sql.InClause;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
@@ -46,14 +47,14 @@ public class JdbcChunkRepository implements ChunkRepository {
         if (chunkIds == null || chunkIds.isEmpty()) {
             return List.of();
         }
+        // 占位符按数量显式生成：JdbcTemplate 不会把 IN (?) 改写成多个占位符（见 InClause）
         List<ChunkRecord> records = jdbcTemplate.query("""
                 SELECT c.chunk_id, c.doc_id, c.chunk_text, c.heading_path, c.biz_domain,
                        c.permission_tag, c.acl_group, c.version, c.tenant_id, c.status,
                        d.version AS doc_version
                 FROM doc_chunk c
                 JOIN doc_info d ON d.doc_id = c.doc_id
-                WHERE c.chunk_id IN (?)
-                """,
+                WHERE c.chunk_id IN """ + InClause.placeholders(chunkIds.size()),
                 (rs, rowNum) -> new ChunkRecord(
                         rs.getString("chunk_id"),
                         rs.getString("doc_id"),

@@ -109,7 +109,8 @@ public class RetrieveController {
         }
 
         return ResponseEntity.ok(new RetrieveResponse(outcome.chunks(),
-                outcome.mode() == null ? "NONE" : outcome.mode().name(), outcome.degraded()));
+                outcome.mode() == null ? "NONE" : outcome.mode().name(), outcome.degraded(),
+                outcome.vectorSource()));
     }
 
     /**

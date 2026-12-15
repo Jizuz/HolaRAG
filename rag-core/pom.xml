@@ -56,6 +56,12 @@
             <artifactId>resilience4j-annotations</artifactId>
         </dependency>
 
+        <!-- 稳定性保护的运行时：按实例名取熔断器（每条向量通道一个实例） -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-circuitbreaker</artifactId>
+        </dependency>
+
         <!-- JSON 序列化：权限标签 / 授权组落库为 JSON 数组 -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>

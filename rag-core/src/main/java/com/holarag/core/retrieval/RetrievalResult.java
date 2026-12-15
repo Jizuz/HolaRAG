@@ -10,15 +10,25 @@ import java.util.List;
  * @param mode     实际生效的召回通路
  * @param vectorCandidates  向量通路候选数
  * @param keywordCandidates 关键词通路候选数
+ * @param vectorSource 实际生效的向量通道标识；向量通路未生效时为 null
  */
 public record RetrievalResult(List<RetrievedChunk> chunks,
                               boolean degraded,
                               RetrievalMode mode,
                               int vectorCandidates,
-                              int keywordCandidates) {
+                              int keywordCandidates,
+                              String vectorSource) {
 
     public RetrievalResult(List<RetrievedChunk> chunks, boolean degraded, RetrievalMode mode) {
         this(chunks, degraded, mode, chunks == null ? 0 : chunks.size(),
-                chunks == null ? 0 : chunks.size());
+                chunks == null ? 0 : chunks.size(), null);
+    }
+
+    public RetrievalResult(List<RetrievedChunk> chunks,
+                           boolean degraded,
+                           RetrievalMode mode,
+                           int vectorCandidates,
+                           int keywordCandidates) {
+        this(chunks, degraded, mode, vectorCandidates, keywordCandidates, null);
     }
 }

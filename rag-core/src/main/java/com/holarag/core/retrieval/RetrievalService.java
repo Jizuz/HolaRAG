@@ -117,10 +117,11 @@ public class RetrievalService implements RetrievalOperation {
                     record.headingPath(), hit.score()));
         }
 
-        log.info("[RetrievalService] 检索完成 query={} mode={} degraded={} 命中={} 剔除={}",
-                query, result.mode(), result.degraded(), kept.size(), rejected.size());
+        log.info("[RetrievalService] 检索完成 query={} mode={} degraded={} vectorSource={} 命中={} 剔除={}",
+                query, result.mode(), result.degraded(), result.vectorSource(),
+                kept.size(), rejected.size());
         return new RetrievalOutcome(kept, rejected, result.degraded(), result.mode(),
-                result.vectorCandidates(), result.keywordCandidates());
+                result.vectorCandidates(), result.keywordCandidates(), result.vectorSource());
     }
 
     /**

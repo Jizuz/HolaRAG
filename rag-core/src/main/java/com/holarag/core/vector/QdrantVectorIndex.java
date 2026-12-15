@@ -3,7 +3,8 @@ package com.holarag.core.vector;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
@@ -48,9 +49,13 @@ public class QdrantVectorIndex implements VectorIndex {
     private final int timeoutMillis;
     private final VectorValidator vectorValidator = new VectorValidator();
     private final int dimension;
+    private final CircuitBreaker breaker;
 
     /** 单次调用超时（连接 + 读响应）。 */
     public static final int DEFAULT_TIMEOUT_MILLIS = 100;
+
+    /** 默认熔断实例名（与 application.yml 的 resilience4j 配置同名）。 */
+    public static final String DEFAULT_CIRCUIT_BREAKER = "qdrant";
 
     public QdrantVectorIndex(String baseUrl, String collection) {
         this(baseUrl, collection, HttpClients.createDefault(), DEFAULT_TIMEOUT_MILLIS, 0);
@@ -58,16 +63,42 @@ public class QdrantVectorIndex implements VectorIndex {
 
     public QdrantVectorIndex(String baseUrl, String collection, CloseableHttpClient httpClient,
                               int timeoutMillis, int dimension) {
+        this(baseUrl, collection, httpClient, timeoutMillis, dimension,
+                CircuitBreakerRegistry.ofDefaults(), DEFAULT_CIRCUIT_BREAKER);
+    }
+
+    /**
+     * 完整装配（熔断实例由注册表按名取，配置来源仍是 application.yml）。
+     *
+     * <p><b>为什么不用注解</b>：注解只在 Spring bean 上生效（靠 AOP 代理），
+     * 而多通道下每个通道的索引是<b>运行时组装</b>的普通对象，不是 bean——
+     * 注解会静默失效，保护形同虚设。程序化取实例则与对象是不是 bean 无关。
+     *
+     * @param baseUrl             Qdrant 基地址
+     * @param collection          集合名
+     * @param httpClient          HTTP 客户端
+     * @param timeoutMillis       单次调用超时
+     * @param dimension           期望向量维度
+     * @param circuitBreakers     熔断实例注册表
+     * @param circuitBreakerName  熔断实例名
+     */
+    public QdrantVectorIndex(String baseUrl, String collection, CloseableHttpClient httpClient,
+                              int timeoutMillis, int dimension,
+                              CircuitBreakerRegistry circuitBreakers, String circuitBreakerName) {
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         this.collection = collection;
         this.httpClient = httpClient;
         this.timeoutMillis = timeoutMillis;
         this.dimension = dimension;
+        this.breaker = circuitBreakers.circuitBreaker(circuitBreakerName);
     }
 
     @Override
-    @CircuitBreaker(name = "qdrant")
     public List<VectorHit> query(float[] vector, int topK, Map<String, Object> filter) {
+        return breaker.executeSupplier(() -> doQuery(vector, topK, filter));
+    }
+
+    private List<VectorHit> doQuery(float[] vector, int topK, Map<String, Object> filter) {
         // 查询向量同样受校验：非法向量会让余弦相似度变成 NaN，召回结果静默失真
         String invalid = vectorValidator.validate(vector, dimension);
         if (invalid != null) {
@@ -106,8 +137,11 @@ public class QdrantVectorIndex implements VectorIndex {
     }
 
     @Override
-    @CircuitBreaker(name = "qdrant")
     public void upsertBatch(List<VectorPoint> points) {
+        breaker.executeRunnable(() -> doUpsertBatch(points));
+    }
+
+    private void doUpsertBatch(List<VectorPoint> points) {
         if (points == null || points.isEmpty()) {
             return;
         }
@@ -133,14 +167,27 @@ public class QdrantVectorIndex implements VectorIndex {
     }
 
     @Override
-    @CircuitBreaker(name = "qdrant")
     public void deleteByIds(List<String> chunkIds) {
+        breaker.executeRunnable(() -> doDeleteByIds(chunkIds));
+    }
+
+    private void doDeleteByIds(List<String> chunkIds) {
         if (chunkIds == null || chunkIds.isEmpty()) {
             return;
         }
         post("/collections/" + collection + "/points/delete",
                 toJson(Map.of("points", chunkIds)));
         log.info("[Qdrant] 分片向量删除完成 count={} collection={}", chunkIds.size(), collection);
+    }
+
+    /**
+     * 索引中实际存储的向量维度（供启动期核对）。
+     *
+     * @return 实际维度；集合不存在时返回 {@code -1}
+     */
+    @Override
+    public int actualDimension() {
+        return collectionDimension();
     }
 
     /**
@@ -152,6 +199,51 @@ public class QdrantVectorIndex implements VectorIndex {
         Map<String, Object> body = Map.of(
                 "vectors", Map.of("size", dimension, "distance", "Cosine"));
         put("/collections/" + collection, toJson(body));
+    }
+
+    /**
+     * 读取集合的<b>实际</b>向量维度。
+     *
+     * <p><b>为什么要读实际值</b>：配置里声明的维度与集合实际维度可能不一致
+     * （换过模型、换过 collection、或集合是手工建的）。
+     * 这种不一致在运行期表现为「每次写入都被拒」或「查询向量校验不过」，
+     * 而在启动期核对一次就能立刻暴露。
+     *
+     * @return 实际维度；集合不存在时返回 {@code -1}
+     */
+    public int collectionDimension() {
+        return breaker.executeSupplier(this::doCollectionDimension);
+    }
+
+    private int doCollectionDimension() {
+        String response = get("/collections/" + collection);
+        if (response == null) {
+            return -1;
+        }
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(response, new TypeReference<>() {
+            });
+            Object result = parsed.get("result");
+            if (!(result instanceof Map<?, ?> info)) {
+                return -1;
+            }
+            Object config = info.get("config");
+            if (!(config instanceof Map<?, ?> configMap)) {
+                return -1;
+            }
+            Object params = configMap.get("params");
+            if (!(params instanceof Map<?, ?> paramsMap)) {
+                return -1;
+            }
+            Object vectors = paramsMap.get("vectors");
+            if (!(vectors instanceof Map<?, ?> vectorsMap)) {
+                return -1;
+            }
+            Object size = vectorsMap.get("size");
+            return size instanceof Number number ? number.intValue() : -1;
+        } catch (IOException e) {
+            throw new VectorIndexException("集合维度读取失败: " + e.getMessage(), e);
+        }
     }
 
     /**
@@ -197,6 +289,34 @@ public class QdrantVectorIndex implements VectorIndex {
         request.setConfig(timeoutConfig());
         request.setEntity(new StringEntity(body, ContentType.APPLICATION_JSON));
         return execute(request);
+    }
+
+    /**
+     * GET 请求。集合不存在时 Qdrant 返回 404，这里返回 {@code null} 而非抛异常——
+     * 「集合不存在」是启动期的正常分支（首次部署要建集合），不是故障。
+     */
+    private String get(String path) {
+        org.apache.http.client.methods.HttpGet request =
+                new org.apache.http.client.methods.HttpGet(baseUrl + path);
+        request.setConfig(timeoutConfig());
+        try (CloseableHttpResponse response = httpClient.execute(request)) {
+            int status = response.getStatusLine().getStatusCode();
+            String body = "";
+            if (response.getEntity() != null) {
+                try (java.io.InputStream content = response.getEntity().getContent()) {
+                    body = new String(content.readAllBytes(), StandardCharsets.UTF_8);
+                }
+            }
+            if (status == 404) {
+                return null;
+            }
+            if (status >= 400) {
+                throw new VectorIndexException("Qdrant 请求失败: HTTP " + status + " " + body);
+            }
+            return body;
+        } catch (IOException e) {
+            throw new VectorIndexException("Qdrant 请求异常: " + e.getMessage(), e);
+        }
     }
 
     /**

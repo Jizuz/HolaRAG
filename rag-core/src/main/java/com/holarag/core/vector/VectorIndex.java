@@ -35,4 +35,16 @@ public interface VectorIndex {
      * @param chunkIds 分片标识
      */
     void deleteByIds(List<String> chunkIds);
+
+    /**
+     * 索引中<b>实际存储</b>的向量维度。
+     *
+     * <p>用于启动期核对「配置声明的维度」与「索引实际的维度」是否一致——
+     * 两者不一致时运行期表现为「每次写入都被拒」，而启动期核对一次就能立刻暴露。
+     *
+     * @return 实际维度；集合不存在时返回 {@code -1}；实现方无法获知时返回 {@code 0}（未知，不校验）
+     */
+    default int actualDimension() {
+        return 0;
+    }
 }

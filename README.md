@@ -8,6 +8,14 @@
 
 ---
 
+<!-- platform-doc:begin -->
+> 📐 **平台定位**：平台的**检索引擎**——MySQL 权威源 + Qdrant 稠密 / ES BM25 关键词**双路召回** + 应用层 RRF 融合 + 权限模型 + 检索审计；经 mcp-servers 薄层对上层暴露，**知识库管理面由网关 R26 直达本服务**。
+> 🧭 **上下游**：上游 = mcp-servers `:6400`（检索）/ Chatte `:6173`（管理面，经网关 R26）→ **本应用** → Qdrant `:6333` / ES `:9200` / MySQL `:3306` / RocketMQ `:9876`
+> 🔌 **端口**：`:6300`（Nacos `rag-web`）｜ RocketMQ proxy `:8876` · MinIO `:9000`
+> 📖 **平台全景**：[《万能医疗》· 平台技术架构总览](docs/万能医疗.md) ｜ 本应用：[§7 HolaRAG · RAG 引擎](docs/万能医疗.md#sec-holarag) ｜ [§2 端到端主流程](docs/万能医疗.md#sec-flows) ｜ [§9.2 权限模型](docs/万能医疗.md#sec-authz) ｜ [§13.1 端口表](docs/万能医疗.md#sec-ports)
+> 🔗 **副本说明**：本仓 `docs/万能医疗.md` 为**同步副本**（唯一真源 `/Users/jizuz/WorkSpace/AI/万能医疗.md`，由 `AI/scripts/sync_platform_doc.py` 分发）——**请勿手改**，改动请改主文档后重新同步。
+<!-- platform-doc:end -->
+
 ## 速览：架构 · 决策 · 启动 · 对接
 
 > 本仓是**知识库引擎（RAG）**——YiBot 的 `search_knowledge_base` 工具与 Chatte 的知识库后台
@@ -24,9 +32,9 @@
 ### 在平台中的位置
 
 ```
-Chatte :5173 ─┐                                  ┌───────────────────────────────┐
-               ├─► DubheHub APISIX :19080（唯一入口）─┤ /rag/api/*  → HolaRAG :8080   │
-YiBot :8000 ──┘   （auth 模式：验签→scope→注入身份头）└─► mcp-servers :8090（/retrieve）
+Chatte :6173 ─┐                                  ┌───────────────────────────────┐
+               ├─► DubheHub APISIX :6080（唯一入口）─┤ /rag/api/*  → HolaRAG :6300   │
+YiBot :6500 ──┘   （auth 模式：验签→scope→注入身份头）└─► mcp-servers :6400（/retrieve）
                                                           │
                                               MySQL(权威) · Qdrant(向量) · ES(BM25) · RocketMQ(事件)
 ```
@@ -36,14 +44,14 @@ YiBot :8000 ──┘   （auth 模式：验签→scope→注入身份头）└�
 | 依赖 | 地址 | 必需 | 说明 |
 | --- | --- | --- | --- |
 | MySQL 8.0 | `:3306` 库 `hola_rag` | ✅ | **权威源**（文档 / 分片 / 授权组 / 审计） |
-| RocketMQ | `:8081`（Proxy，gRPC） | ✅ | 文档变更事件（**事务消息**；缺主题 → 消费者启动失败） |
+| RocketMQ | `:8876`（Proxy，gRPC） | ✅ | 文档变更事件（**事务消息**；缺主题 → 消费者启动失败） |
 | Qdrant | `:6333` | ✅ | 稠密向量（**可替换的索引缝**） |
 | Elasticsearch | `:9200` | ✅ | 关键词召回（需 IK 分词插件，版本须与 ES 一致） |
-| DubheHub 网关 | `:19080` | 生产必需 | `/rag/api/*` → 本引擎（注入身份头 + 共享凭证） |
-| user-center | `:18090` | 生产必需 | 用户令牌签发（网关验签用其 JWKS） |
+| DubheHub 网关 | `:6080` | 生产必需 | `/rag/api/*` → 本引擎（注入身份头 + 共享凭证） |
+| user-center | `:6200` | 生产必需 | 用户令牌签发（网关验签用其 JWKS） |
 
 **全系统顺序（自底向上）**：MySQL / Redis → DubheHub 网关 + 控制面 → user-center →
-**HolaRAG :8080** → mcp-servers :8090 → YiBot :8000 → Chatte :5173 / Station :5174。
+**HolaRAG :6300** → mcp-servers :6400 → YiBot :6500 → Chatte :6173 / Station :6174。
 
 ```bash
 # 构建
@@ -51,7 +59,7 @@ YiBot :8000 ──┘   （auth 模式：验签→scope→注入身份头）└�
 # 启动（多实例：Nacos 注册 + ShedLock 互斥）
 java -jar rag-web/target/rag-web-*.jar
 # 验证
-curl -s http://127.0.0.1:8080/actuator/health
+curl -s http://127.0.0.1:6300/actuator/health
 ```
 
 > RocketMQ 主题须先在 broker 上建好（`hola_rag_doc_change` 必须是 **TRANSACTION** 类型，
@@ -91,7 +99,7 @@ scope 只**收窄**、绝不扩大（可见范围由 `acl_user_group` 的 `biz_d
 
 ```bash
 # 可见范围上下文（前端下拉数据源）
-curl -s http://127.0.0.1:19080/rag/api/v1/admin/acl-context \
+curl -s http://127.0.0.1:6080/rag/api/v1/admin/acl-context \
   -H "Authorization: Bearer $USER_ACCESS_TOKEN"
 ```
 
@@ -204,7 +212,7 @@ curl -s http://127.0.0.1:19080/rag/api/v1/admin/acl-context \
 ```bash
 # 1. 依赖服务
 #    MySQL     :3306  库 hola_rag（账号见 application.yml，默认 hola/hola）
-#    RocketMQ  :8081  Proxy 端点（gRPC，非 HTTP）
+#    RocketMQ  :8876  Proxy 端点（gRPC，非 HTTP）
 #    Qdrant    :6333  稠密向量
 #    ES        :9200  关键词召回（需 IK 插件，见下）
 #
@@ -233,7 +241,7 @@ curl -s http://127.0.0.1:19080/rag/api/v1/admin/acl-context \
 #
 # 1.4 RocketMQ 5.x 的 **proxy 必须独立进程**（mqproxy），broker 的 enableProxy 不会拉起它：
 #     引擎用的是 rocketmq-client-java（gRPC 客户端），只认 proxy 端点
-#     （rocketmq.proxy-endpoint=127.0.0.1:8081），没有 proxy 就连不上。
+#     （rocketmq.proxy-endpoint=127.0.0.1:8876），没有 proxy 就连不上。
 #     同容器双进程的命令形如：
 #       sh -c 'cd $ROCKETMQ_HOME/bin && ./mqbroker -n rmqnamesrv:9876 -c /home/rocketmq/conf/broker.conf \
 #              & (等 broker 在 namesrv 注册完成) && ./mqproxy -n rmqnamesrv:9876 & wait'
@@ -266,17 +274,17 @@ mvn -pl rag-web spring-boot:run -Dspring-boot.run.profiles=dev \
                                 --spring.cloud.nacos.config.enabled=false"
 
 # 4. 验证
-curl http://127.0.0.1:8080/actuator/health
+curl http://127.0.0.1:6300/actuator/health
 ```
 
 > **本地最小验证**（需要一个可见范围内的授权绑定，见 §7.1 的 `acl_user_group`）：
 >
 > ```bash
 > H=(-H "X-MCP-Token: $MCP_GATEWAY_TOKEN" -H "X-User-Id: user-1" -H "X-User-Scopes: kb:hr:read")
-> curl "${H[@]}" "http://127.0.0.1:8080/api/v1/admin/documents/page"
+> curl "${H[@]}" "http://127.0.0.1:6300/api/v1/admin/documents/page"
 > curl -X POST "${H[@]}" -H 'Content-Type: application/json' \
 >   -d '{"title":"会议纪要","content":"# 纪要\n正文","bizDomain":"hr"}' \
->   "http://127.0.0.1:8080/api/v1/documents/text"
+>   "http://127.0.0.1:6300/api/v1/documents/text"
 > ```
 >
 > 入库是异步的：返回 202 后经 RocketMQ 事务消息 → 消费端解析切分 → 落库，
@@ -465,22 +473,70 @@ public interface Chunker {
 > **零新增依赖**，且与 mcp-servers 用同一套参数名（`dashscope.api-key` /
 > `dashscope.embedding-model` / `dashscope.base-url`），运维不必记两遍。
 
-- **配置**（`application.yml`）：
+##### 多通道容灾（VectorChannel）
+
+向量通路不是「一个模型 + 一个 collection」，而是**一条通道链**：每个通道 = 一个 Embedding 模型
++ **与其向量空间严格匹配**的一个 Qdrant collection。通道按配置顺序组成容灾链，
+前一通道不可用（超时 / 熔断 / 服务不可用 / 无凭证）时自动切到下一通道。
+
+> **为什么必须一模型一 collection**：不同模型的向量空间不可比，**即使维度相同也不能混用**
+> ——百炼 `text-embedding-v3` 与本地 `qwen3-embedding:0.6b` 都是 1024 维，
+> 但用 A 模型的向量查 B 模型的 collection **不会报错**，只会让召回静默变差
+> （表现为「搜得到但完全不相关」），比直接失败更难排查。
+> 通道把「模型 ↔ 向量空间 ↔ collection」绑在一个对象上，这个错误在类型层面就不可表达。
+
+- **配置**（`application.yml`，`embedding.channels[]` 顺序即优先级）：
 
   | 配置项 | 默认值 | 说明 |
   |---|---|---|
-  | `dashscope.api-key` | 空（**必须由环境变量/配置中心注入**） | 百炼 api-key；仓库里不落明文 |
-  | `dashscope.embedding-model` | `text-embedding-v3` | 模型标识 |
-  | `dashscope.base-url` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | 兼容模式基地址 |
-  | `dashscope.dimension` | `1024` | 向量维度（须与 Qdrant collection 一致） |
+  | `embedding.channels[].id` | — | 通道标识（出现在日志、指标、审计与响应 `vector_source` 中） |
+  | `embedding.channels[].base-url` | — | Embedding 服务基地址（**OpenAI 兼容协议**） |
+  | `embedding.channels[].api-key` | 空 | 凭证；仓库里不落明文 |
+  | `embedding.channels[].require-api-key` | `true` | 为 false 时允许空凭证且不发 `Authorization` 头（本地 Ollama 用） |
+  | `embedding.channels[].model` | — | 模型标识 |
+  | `embedding.channels[].dimension` | — | 向量维度（须与本通道 collection 一致） |
+  | `embedding.channels[].collection` | — | 本通道向量所在的 collection（**通道之间不得共用**） |
+  | `embedding.channels[].timeout-millis` | `150` | 单次调用超时（本地推理要放宽到数千毫秒） |
+  | `embedding.channels[].enabled` | `true` | 关停通道 |
+  | `embedding.backfill-interval-ms` | `600000` | 备用索引的定时回填间隔 |
 
-- **无 api-key 就不发请求**：未配置凭证时调用直接失败 → 向量通路降级为关键词召回；
+  > **兼容**：`dashscope.*` 保留为**兼容垫片**——未配置 `embedding.channels` 时按旧配置
+  > （`dashscope.*` + `qdrant.*`）合成单个主通道，行为与改造前完全一致，既有部署零改动。
+  > `DASHSCOPE_*` 环境变量名保持不变，部署脚本不需要跟着改。
+
+- **内置通道**：`dashscope`（百炼，公有云）+ `ollama`（本地 `qwen3-embedding:0.6b`，OpenAI 兼容
+  端点 `/v1/embeddings`）。⚠️ Ollama 的**原生端点 `/api/embeddings` 返回空向量数组**——
+  不报错、只是没数据，用它做备用通道的表现会是「向量通路永远返回空」；
+- **无 api-key 就不发请求**：要求鉴权的通道未配置凭证时调用直接失败 → 切下一通道；
   不发「无鉴权请求」既避免被服务端拒绝，也避免把查询词发到不该去的地方；
+- **每通道独立容错实例**：熔断/重试/超时按通道独立配置
+  （`embedding` / `embeddingOllama` / `qdrant` / `qdrantOllama`）——
+  本地推理比云 API 慢一个量级（首调约 2s、热调约 60ms），不能沿用云通道的 150ms 超时；
 - **数据出域**：百炼为公有云 API，**启用前须完成 §7.1 的数据出域合规评估**，
-  或改用私有化部署并把 `dashscope.base-url` 指向内网网关；
-- **向量维度与模型绑定**：维度写入 `index_version` 表，切换模型即换维度，必须触发全量重建，
-  **禁止在同一 collection 内混存不同空间的向量**；
-- **失败即降级**：Embedding 服务不可用时抛异常 → 检索降级为关键词通路，**绝不编造向量**。
+  或改用私有化部署并把 `base-url` 指向内网网关；
+- **启动期核对空间**：按通道核对 Qdrant collection 的**实际维度**，
+  不一致则主通道 fail fast（换模型即换维度，必须换 collection 并触发全量重建），
+  备用通道禁用并告警（备用不可用不该拖垮启动）；
+- **入库侧双写**：分片向量按通道分别计算、分别写入各自 collection；
+  **全部通道失败**才向上传播（消息不确认 → 重投），单通道失败不阻塞入库，
+  缺口由回填任务补齐——否则一个长期不可用的备用通道会把入库链路永久堵死；
+- **故障转移即降级**：切到备用通道时响应 `degraded=true` 且 `vector_source` 给出实际通道，
+  审计同步落库——「主通道长期挂着、一直用备胎」必须能被按通道聚合发现；
+- **失败即降级**：所有通道都不可用时抛异常 → 检索降级为关键词通路，**绝不编造向量**。
+
+##### 启用备用通道的操作清单
+
+⚠️ **空备份索引上的故障转移比没有容灾更危险**——切过去返回 0 条，
+用户以为「没查到」，实则「没数据」。因此启用备用通道是三步，缺一不可：
+
+1. **配置**：`embedding.channels[]` 配好备用通道（模型 / 维度 / **独立 collection**）；
+2. **启动**：应用自动创建该通道的 collection（日志：`向量通道就绪 count=N ids=[...]`）；
+3. **回填**：定时任务按缺口把权威源的分片补进备用 collection
+   （`chunk_vector_state` 记录每个「分片 × 通道」的写入状态，即缺口表）；
+4. **核对覆盖率**：`SELECT channel_id, COUNT(1) FROM chunk_vector_state GROUP BY channel_id;`
+   备用通道的覆盖应与主通道同量级；
+5. **演练**：停掉主通道（或把它的 api-key 置空）→ 检索应返回 `vector_source=备用通道`
+   且 `degraded=true` → 恢复主通道。
 
 #### 2.3.2 VectorIndex 抽象接口
 
@@ -559,17 +615,29 @@ public interface KeywordIndex {
 | 稠密通路 | `QdrantVectorIndex` | 走 Qdrant **REST API**（不引入 gRPC + protobuf 全家桶）；写入 / 召回 / 删除齐备；payload 字段与 ES mapping 同名同义 |
 | 关键词通路 | `EsKeywordIndex` | ES BM25 + IK 分词；插件缺失时降级为内置分词器 |
 | 过滤条件 | `VisibilityFilterFactory` | **唯一构造点**：可见范围 → 一份 `Map`，两路共用；数组字段一律「任一命中」；**空集合不产出条件**（空数组等于「无限制」，由回表兜底） |
-| 回表校验 | `JdbcChunkRepository` + `RetrievalService` | 批量 `WHERE chunk_id IN (...)`（无 N+1）；校验状态 / 版本 / 租户 / 业务域 / 标签 / 授权组；**返回正文取自权威源**，不取索引 |
-| 降级 | `RetrievalOrchestrator` | 单路失败 → 另一路继续；两路皆失败 → 返回空集并标 `mode=NONE`，**不编造结果** |
-| 审计 | `RetrievalAuditService` | 写 `audit_query_log`（用户、租户、两路候选数、存活数、被剔除分片与原因、耗时、降级标记）；**写入失败只记日志，不影响检索结果**；**不落任何凭证明文** |
-| 接口 | `RetrieveController` | `POST /api/v1/retrieve`；请求体 `{query, topK, bizDomain?}`；身份缺失 401、参数非法 400、越权 403；`topK` 受上限保护（默认 50） |
+| 回表校验 | `JdbcChunkRepository` + `RetrievalService` | 批量 `WHERE chunk_id IN (?, ?, ...)`（无 N+1）；校验状态 / 版本 / 租户 / 业务域 / 标签 / 授权组；**返回正文取自权威源**，不取索引 |
+| 降级 | `RetrievalOrchestrator` | 通路内再分**向量通道**：主通道失败 → 切备用通道（用它自己的 collection，`vector_source` 标注）；通道全挂 → 走另一条通路；两路皆失败 → 返回空集并标 `mode=NONE`，**不编造结果** |
+| 审计 | `RetrievalAuditService` | 写 `audit_query_log`（用户、租户、两路候选数、存活数、被剔除分片与原因、耗时、降级标记、**实际生效的向量通道 `vector_source`**）；**写入失败只记日志，不影响检索结果**；**不落任何凭证明文** |
+| 接口 | `RetrieveController` | `POST /api/v1/retrieve`；请求体 `{query, topK, bizDomain?}`；响应 `{chunks, mode, degraded, vector_source}`（`vector_source` = 实际生效的向量通道，向量通路未生效时为 null）；身份缺失 401、参数非法 400、越权 403；`topK` 受上限保护（默认 50） |
 | 业务域收窄 | `bizDomain` 请求参数（可选） | 与按身份算出的可见域**求交集，只能收窄不能扩大**；不在可见范围内返回 **400**（明确报参数非法，而非静默返回空集）——供 MCP 工具的 `docGroup` 过滤使用 |
-| Embedding | `HttpEmbeddingProvider` | 对接**百炼** compatible-mode（`text-embedding-v3`/1024 维/Bearer 鉴权），参数名与 mcp-servers 一致；未配置 api-key 或服务不可用 → 向量通路降级为关键词召回 |
-| 向量写入 | `ChunkVectorWriter` | 分片正文 → Embedding → Qdrant → **标记 `vector_indexed=1`**；顺序不可反（先标记会让对账误判「已入向量库」，表现为召回率莫名偏低）；失败向上抛 → 消息不确认 → 重投（按分片标识覆盖，重投不产生重复向量） |
+| Embedding | `HttpEmbeddingProvider` + `VectorChannel` | 对接**OpenAI 兼容协议**（百炼 compatible-mode 与本地 Ollama `/v1/embeddings` 同一份实现）；**多通道容灾**：通道 = 模型 + 与其向量空间匹配的 collection，主通道不可用自动切备用（`vector_source` 标注实际通道，`degraded=true`）；所有通道都不可用 → 降级为关键词召回 |
+| 向量写入 | `ChunkVectorWriter` | 分片正文 → **各通道各自的 Embedding** → **各通道各自的 Qdrant collection** → **标记 `vector_indexed=1`**；顺序不可反（先标记会让对账误判「已入向量库」，表现为召回率莫名偏低）；**全部通道失败**才向上抛 → 消息不确认 → 重投（单通道失败不阻塞入库，缺口由回填任务补齐） |
+
+> ⚠️ **批量 IN 的占位符必须显式生成**：`JdbcTemplate` 在「`IN (?)` + 数组参数」下
+> **不会**把 SQL 改写成对应数量的占位符（实测抛
+> `Parameter index out of range (2 > number of parameters, which is 1)`）。
+> 单个参数时恰好不报错，**批量场景才炸**——而「一次召回 N 条」是常态。
+> 现统一由 `com.holarag.core.sql.InClause.placeholders(n)` 生成 `IN (?, ?, ...)`；
+> 受影响的三处：回表（`JdbcChunkRepository`）、授权组查询（`JdbcAclRepository`）、
+> 权威源分片读取（`JdbcChunkIndexSource`）。
 
 > **向量通路的启用前提**：代码链路已打通（Embedding → Qdrant → `vector_indexed=1`），
 > 但**百炼 api-key 与 Qdrant 需先部署到位**；在此之前分片停在 `vector_indexed=0`，
 > 检索走关键词通路（`mode=keyword_only`），链路可用但召回质量受限。
+>
+> **启用本地备用通道（Ollama）**时，api-key 缺失不再是阻塞项——主通道会直接失败并切到备用通道；
+> 但**必须先回填备用 collection**（见 §2.3.1「启用备用通道的操作清单」），
+> 否则故障转移会切到一个空索引，返回 0 条。
 
 #### 2.4.1 权限语义与过滤条件映射
 
@@ -822,6 +890,8 @@ public interface KeywordIndex {
 > | `V2__auth_audit.sql` | `acl_group`、`acl_user_group`、`audit_query_log` |
 > | `V3__tx_message.sql` | `tx_log`（事务消息本地事务日志）、`mq_idempotent`、`index_version` |
 > | `V4__ops_governance.sql` | `reconcile_report`、`rebuild_task`、`ingest_task`、`dlq_review` |
+> | `V9__embedding_failover.sql` | `chunk_vector_state`（通道级向量写入状态）、`audit_query_log.vector_source` |
+> | `V10__task_lock_table.sql` | `shedlock`（定时任务互斥锁表） |
 >
 > 迁移脚本位于 `rag-web/src/main/resources/db/migration/`，由应用启动时的 **Flyway** 统一执行（`baseline-on-migrate=false`，schema 完全由版本管理）。已在本地 `hola_rag` 实例验证：约束拒绝、级联删除、JSON 权限交集、Flyway 全量迁移均实测通过。变更记录见 OpenSpec `init-mysql-schema`。
 
@@ -839,6 +909,8 @@ public interface KeywordIndex {
 | `reconcile_report` | 对账差异报告 | V1.2 | §7.5 第 2 项 |
 | `rebuild_task` | 全量重建进度游标（支持暂停/续跑） | V1.2 | §7.5 第 1 项 |
 | `dlq_review` | 死信队列人工查看与重投记录 | V1.2 | §7.2 |
+| `chunk_vector_state` | 通道级向量写入状态（分片 × 通道）——备用索引的**缺口表**与覆盖率来源 | V1.1 | §2.3.1 |
+| `shedlock` | 定时任务互斥锁（多实例同一时刻只允许一个实例执行） | V1.1 | §7.7.2 |
 
 > **表设计的两个硬性约束**：
 > 1. `tenant_id` 在 `doc_info` 与 `doc_chunk` 上均为 **NOT NULL**，且所有检索查询强制携带租户维度，不依赖调用方自觉传参；
@@ -983,8 +1055,8 @@ public interface KeywordIndex {
 > 前端（chatte）必须改指本节的管理面。
 > **入口不再直连引擎，一律经 DubheHub 网关**：生产路由 R26 `/rag/api/(.*)` → 引擎 `/api/$1`。
 
-**基址**：旧的 `RAG_API_BASE_URL`（直连 mcp-servers `:8090`）→ 新的 `<网关>/rag/api`
-（开发环境经 Vite 代理 `/rag` 指向网关，不再指向 `:8090`）。
+**基址**：旧的 `RAG_API_BASE_URL`（直连 mcp-servers `:6400`）→ 新的 `<网关>/rag/api`
+（开发环境经 Vite 代理 `/rag` 指向网关，不再指向 `:6400`）。
 
 **端点映射**：
 
@@ -1194,13 +1266,13 @@ Qdrant 别名原子切换指向新 collection
 
 **V1.0 主干必须实现（含 P0 安全与稳定性）：**
 
-1. MySQL 表结构：`doc_info`、`doc_chunk`、`acl_group`、`acl_user_group`、`audit_query_log`、`tx_log`，含 `vector_indexed`、`content_hash`、`version`、`status`、`index_version` 字段；
+1. MySQL 表结构：`doc_info`、`doc_chunk`、`acl_group`、`acl_user_group`、`audit_query_log`、`tx_log`、`chunk_vector_state`，含 `vector_indexed`、`content_hash`、`version`、`status`、`index_version` 字段；
 2. 基础文档加载解析（PDF、Word、Excel、HTML、Markdown、文本）——**实现为 Apache Tika + jsoup**（`spring-ai-document-reader-*` 在中央仓库不存在，方案已修正，见 §2.1）；✅ 已实现；
 3. Chunker 策略框架，内置 Markdown 结构分块、递归字符分块（条款/FAQ/表格专项排在 V1.1）；✅ 已实现；
 4. `VectorIndex` 抽象接口（含 `upsertBatch` / `deleteByFilter` / `scrollIds` / collection 管理）+ Qdrant 适配器实现；
 5. `KeywordIndex` 抽象接口 + Elasticsearch BM25 实现（含 IK 分词与降级）；
-6. Embedding 调用（`EmbeddingModel`）、向量写入 Qdrant；
-7. HTTP 接口 `POST /retrieve`；向量召回 + 关键词召回 + 应用层 RRF 融合 + MySQL 回表校验；——✅ **已实现**（`POST /api/v1/retrieve` + `QdrantVectorIndex` 适配器 + 回表校验 + 检索审计 + **百炼 Embedding 向量写入**）；⏳ 部署前提：`DASHSCOPE_API_KEY` 与 Qdrant 就绪，否则检索降级为关键词通路
+6. Embedding 调用（OpenAI 兼容协议）、向量写入 Qdrant；——✅ **已实现，且支持多通道容灾**（`VectorChannel`：主通道=百炼、备用=本地 Ollama `qwen3-embedding:0.6b`；主通道不可用自动切备用，各自独立 collection 与熔断实例，响应标注 `vector_source`）；
+7. HTTP 接口 `POST /retrieve`；向量召回 + 关键词召回 + 应用层 RRF 融合 + MySQL 回表校验；——✅ **已实现**（`POST /api/v1/retrieve` + `QdrantVectorIndex` 适配器 + 回表校验 + 检索审计 + **百炼 Embedding 向量写入**）；⏳ 部署前提：`DASHSCOPE_API_KEY` 与 Qdrant 就绪，否则检索降级为关键词通路；**启用本地备用通道（Ollama）时该前提变成「备用 collection 已回填」**（见 §2.3.1 操作清单）
 8. mcp-servers 实现 retrieve 工具，调用 RAG HTTP 接口；
 9. **【P0 安全】** 接入 DubheHub Agent 网关鉴权链路：网关注入 `X-User-Id` / `X-User-Scopes`，mcp-servers 透传至 RAG 应用；`GatewayIdentityResolver` 解析身份 → 查 `acl_user_group` → 计算可见范围。**接口不接收客户端传入的权限标签，用户身份不作工具入参**；`permission_tag`(OR) + `acl_group`(组间 OR / 组内 AND) 权限模型落地；审计日志写入 `audit_query_log`；——✅ **RAG 应用侧已实现**（`GatewayAuthFilter` + `GatewayIdentityResolver` + `AclRepository`）；✅ **mcp-servers 侧身份透传已落地**（工具层只做透传）；✅ **检索审计已落地**（`audit_query_log` 按 `user_id` 可还原一次完整检索；此前因写入时 `tenant_id` 恒为空被数据库拒绝，已修）；
 10. **【P0 稳定性】** Resilience4j 熔断/超时/重试（每类依赖独立实例）；`retrieveExecutor` 与 `ingestExecutor` 物理隔离；降级矩阵（`degraded` + `mode` 字段）；`/retrieve` 限流与请求边界保护；
@@ -1278,7 +1350,7 @@ DubheHub APISIX（agent-gateway 插件链）
  │ ③ 凭证信封解密 → 注入下游凭证 → 转发 → log 阶段即焚
  │ ④ 注入 X-User-Id / X-User-Scopes（覆盖外部同名头，伪造失效）
  ↓
-mcp-servers :8090  POST /gateway/mcp
+mcp-servers :6400  POST /gateway/mcp
  │ Header: X-MCP-Token                           ← 网关注入的共享凭证，仅证明「来自网关」
  │ Body: {"jsonrpc":"2.0","method":"<工具名>","params":{...}}
  ↓
@@ -1448,7 +1520,9 @@ resilience4j:
 
 | 故障 | 降级动作 | 用户可见表现 |
 |---|---|---|
-| Embedding 超时/熔断 | 跳过向量召回，仅走关键词召回 + 回表 | `degraded=true, mode=keyword_only` |
+| Embedding 超时/熔断（**主通道**） | 切到**下一向量通道**（备用模型 + 它自己的 collection）；无备用通道可用时才跳过向量召回，仅走关键词召回 + 回表 | `degraded=true`，`vector_source=<备用通道>` |
+| 所有向量通道均不可用 | 跳过向量召回，仅走关键词召回 + 回表 | `degraded=true, mode=keyword_only` |
+| 备用向量通道的 collection 为空/未回填 | **不得**把查询切过去（空索引返回 0 条，比不做容灾更糟）——先回填再启用 | 回填任务的缺口表 `chunk_vector_state` |
 | Qdrant 不可用 | 仅关键词单路召回（Elasticsearch BM25） | `degraded=true, mode=no_vector` |
 | 关键词通路不可用（ES 不可达/索引缺失） | 仅向量单路召回 | `degraded=true, mode=no_keyword` |
 | 两路均不可用 | 返回明确错误，**不编造结果** | `degraded=true, mode=none`，返回错误码 |
@@ -1482,7 +1556,7 @@ resilience4j:
 7. **请求边界保护**：query 长度上限（如 512 token，超长截断并记录）、`top_k` 上限（如 50）、单次返回总字符数上限（防大 chunk 撑爆上下文）。——✅ **已实现**（服务层统一约束）。
 8. **关键词通路专项**：ES 查询须强制携带 `tenant_id` 等值条件，防止无租户条件的宽查询拖垮集群；IK 插件缺失时自动降级为内置分词器并告警（§2.3.3）。——✅ **已实现**（缺 `tenant_id` 即拒绝，不补默认租户）。
 
-**验收标准**：手工 kill Embedding 服务，检索仍返回关键词结果且 `degraded=true`；手工 kill Qdrant，检索仍返回关键词结果且 `mode=no_vector`；**两路分别降级时权限过滤仍然生效**（降级不得绕过鉴权）；导入 100 个 100MB PDF 时，`/retrieve` P99 不出现数量级退化；死信队列可重投成功。
+**验收标准**：手工 kill Embedding 服务，检索切到备用通道并返回 `vector_source=<备用通道>`（`degraded=true`）；所有通道都 kill 时检索仍返回关键词结果且 `degraded=true`；手工 kill Qdrant，检索仍返回关键词结果且 `mode=no_vector`；**两路分别降级时权限过滤仍然生效**（降级不得绕过鉴权）；导入 100 个 100MB PDF 时，`/retrieve` P99 不出现数量级退化；死信队列可重投成功。
 
 ### 7.3 可观测与链路追踪（P1）
 
@@ -1491,7 +1565,7 @@ resilience4j:
 **补齐方案：**
 
 1. **全链路 traceId**：入口生成 `trace_id`，透传至 MQ 消息头（RocketMQ `Message#putUserProperty`），消费端从消息头恢复并写入 MDC，保证「上传 → 解析 → 切分 → 向量化 → 入库」与「query → 召回 → rerank → 回表」两条链路都能串起来；
-2. **检索明细日志**：每次 `/retrieve` 落一条结构化日志（JSON）：`trace_id`、`app_id`、`user_id`、`tenant_id`、`query_hash`（原文按合规要求脱敏或只存 hash）、`vector_candidates`、`keyword_candidates`、`after_filter_count`、`rerank_used`、`degraded`、`mode`、各阶段耗时、`returned_chunk_ids`；写入独立索引（ES/Loki），支撑 badcase 排查与 golden-set 回流。
+2. **检索明细日志**：每次 `/retrieve` 落一条结构化日志（JSON）：`trace_id`、`app_id`、`user_id`、`tenant_id`、`query_hash`（原文按合规要求脱敏或只存 hash）、`vector_candidates`、`keyword_candidates`、`after_filter_count`、`rerank_used`、`degraded`、`mode`、`vector_source`（实际生效的向量通道）、各阶段耗时、`returned_chunk_ids`；写入独立索引（ES/Loki），支撑 badcase 排查与 golden-set 回流。
    > **两路候选数必须分别记录**（`vector_candidates` / `keyword_candidates`）——单看合并后的总数无法定位是哪一路出了问题，这是新增关键词通路后的首要排障需求；
 3. **核心指标与建议告警阈值**：
 
@@ -1501,6 +1575,7 @@ resilience4j:
 | `rag.retrieve.empty_rate` | Gauge | > 5% 告警（多为权限过滤过狠或索引缺失） |
 | `rag.filter.drop_ratio` | Gauge | > 30% 告警（向量库脏数据或权限标签错配） |
 | `rag.retrieve.degraded_rate` | Gauge | > 1% 告警（单路降级持续发生） |
+| `rag.retrieve.fallback_rate` | Gauge（按 `vector_source` 聚合） | > 5% 告警（主通道长期挂着、一直在用备用通道） |
 | `rag.keyword.empty_rate` | Gauge | > 20% 告警（ES 索引异常、分词器降级或过滤过严） |
 | `rag.embedding.error_rate` | Counter | > 1% 告警 |
 | `rag.mq.consume_lag` | Gauge | > 60s 告警，> 10min P0 |
@@ -1626,7 +1701,14 @@ resilience4j:
 
 - 锁超时必须**大于任务最长执行时间**，否则任务未完成锁已过期，另一实例会并发进入；
 - 锁获取失败即跳过本次执行（不是等待，也不是强抢）；
-- 锁表由 `shedlock` 框架维护，无需自建。
+- 锁表由 `V10__task_lock_table.sql` 建（`shedlock` 表：`name` / `locked_until` / `locked_at`）。
+  ⚠️ 本工程**没有引入 shedlock 框架**——该表由自研的 `JdbcTaskLock` 直接读写；
+  建表脚本此前缺失，导致所有依赖它的定时任务在 `tryLock` 时静默跳过
+  （表不存在 → 异常被吞 → 返回 false → 任务一次也没执行过）。
+
+> **锁的互斥判据必须是「本次写入的到期时间」而不是「时间差小于 1 秒」**：
+> 后者无法区分「同一毫秒内的另一个实例」——两个实例都像是「刚写入」，
+> 结果一起执行破坏性任务（对账 / 全量重建 / 向量回填）。
 
 #### 7.7.3 探针语义分离
 

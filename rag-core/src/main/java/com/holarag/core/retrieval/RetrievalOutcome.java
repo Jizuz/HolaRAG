@@ -11,16 +11,27 @@ import java.util.List;
  * @param mode     实际生效的召回通路
  * @param vectorCandidates  向量通路候选数
  * @param keywordCandidates 关键词通路候选数
+ * @param vectorSource 实际生效的向量通道标识；向量通路未生效时为 null
  */
 public record RetrievalOutcome(List<RetrievedChunkDetail> chunks,
                                List<RejectedChunk> rejected,
                                boolean degraded,
                                RetrievalMode mode,
                                int vectorCandidates,
-                               int keywordCandidates) {
+                               int keywordCandidates,
+                               String vectorSource) {
 
     public RetrievalOutcome {
         chunks = chunks == null ? List.of() : List.copyOf(chunks);
         rejected = rejected == null ? List.of() : List.copyOf(rejected);
+    }
+
+    public RetrievalOutcome(List<RetrievedChunkDetail> chunks,
+                            List<RejectedChunk> rejected,
+                            boolean degraded,
+                            RetrievalMode mode,
+                            int vectorCandidates,
+                            int keywordCandidates) {
+        this(chunks, rejected, degraded, mode, vectorCandidates, keywordCandidates, null);
     }
 }

@@ -1,5 +1,6 @@
 package com.holarag.core.auth;
 
+import com.holarag.core.sql.InClause;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -47,11 +48,12 @@ public class JdbcAclRepository implements AclRepository {
             return Set.of();
         }
         Set<String> domains = new LinkedHashSet<>();
+        // 占位符按数量显式生成：JdbcTemplate 不会把 IN (?) 改写成多个占位符（见 InClause）
         jdbcTemplate.query("""
                 SELECT DISTINCT biz_domain
                 FROM acl_group
-                WHERE enabled = 1 AND biz_domain IS NOT NULL AND group_id IN (?)
-                """,
+                WHERE enabled = 1 AND biz_domain IS NOT NULL AND group_id IN """
+                        + InClause.placeholders(groupIds.size()),
                 rs -> {
                     String domain = rs.getString("biz_domain");
                     if (domain != null && !domain.isBlank()) {
@@ -71,8 +73,8 @@ public class JdbcAclRepository implements AclRepository {
         List<String> rawTags = jdbcTemplate.queryForList("""
                 SELECT permission_tag
                 FROM acl_group
-                WHERE enabled = 1 AND permission_tag IS NOT NULL AND group_id IN (?)
-                """,
+                WHERE enabled = 1 AND permission_tag IS NOT NULL AND group_id IN """
+                        + InClause.placeholders(groupIds.size()),
                 String.class,
                 groupIds.toArray());
         for (String raw : rawTags) {
